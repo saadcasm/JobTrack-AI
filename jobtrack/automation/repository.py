@@ -1,7 +1,6 @@
-"""SQLite workflow ledger and automation queries."""
+"""Database workflow ledger and automation queries."""
 
 import json
-import sqlite3
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timezone
@@ -10,6 +9,7 @@ from hashlib import sha256
 from pydantic import JsonValue
 
 from jobtrack.automation.models import Attempt, EventConflict, Execution, Outcome, RetryableFailure, RunNotFound, RunState, Workflow
+from jobtrack.database import Connection, Row
 from jobtrack.models import Status
 from jobtrack.repository import ApplicationRepository
 
@@ -22,22 +22,22 @@ class AutomationRepository:
         self._applications = applications
 
     def execute(
-        self, workflow: Workflow, key: str, payload: dict[str, object], action: Callable[[sqlite3.Connection], Outcome],
+        self, workflow: Workflow, key: str, payload: dict[str, object], action: Callable[[Connection], Outcome],
     ) -> Execution:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
         request_hash = sha256(canonical.encode()).hexdigest()
-        with self._applications.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._applications.database.connection(write=True) as connection:
             now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
             previous = connection.execute(
                 "SELECT * FROM automation_runs WHERE workflow = ? AND event_key = ?", (workflow, key),
             ).fetchone()
             if previous is None:
-                cursor = connection.execute(
+                row = connection.execute(
                     """INSERT INTO automation_runs (workflow, event_key, request_hash, state, created_at, updated_at)
-                       VALUES (?, ?, ?, 'pending', ?, ?)""", (workflow, key, request_hash, now, now),
-                )
-                run_id, attempt = cursor.lastrowid, 1
+                       VALUES (?, ?, ?, 'pending', ?, ?) RETURNING id""", (workflow, key, request_hash, now, now),
+                ).fetchone()
+                assert row is not None
+                run_id, attempt = row["id"], 1
             else:
                 run_id, attempt = previous["id"], previous["attempts"] + 1
                 if previous["request_hash"] != request_hash:
@@ -70,8 +70,7 @@ class AutomationRepository:
             return _execution(connection.execute("SELECT * FROM automation_runs WHERE id = ?", (run_id,)).fetchone())
 
     def activity(self, limit: int) -> tuple[dict[RunState, int], list[Execution]]:
-        with self._applications.connection() as connection:
-            connection.execute("BEGIN")
+        with self._applications.database.connection(snapshot=True) as connection:
             counts = dict.fromkeys(RunState, 0)
             for row in connection.execute("SELECT state, COUNT(*) AS count FROM automation_runs GROUP BY state"):
                 counts[RunState(row["state"])] = row["count"]
@@ -79,7 +78,7 @@ class AutomationRepository:
             return counts, [_execution(row) for row in rows]
 
     def attempts(self, run_id: int) -> list[Attempt]:
-        with self._applications.connection() as connection:
+        with self._applications.database.connection() as connection:
             rows = connection.execute("SELECT * FROM automation_attempts WHERE run_id = ? ORDER BY number", (run_id,))
             result = [Attempt(row["number"], RunState(row["state"]), row["error"], datetime.fromisoformat(row["occurred_at"]))
                       for row in rows]
@@ -89,7 +88,7 @@ class AutomationRepository:
 
     def due_dates(self, cutoff: date) -> list[tuple[int, str, date]]:
         candidates = []
-        with self._applications.connection() as connection:
+        with self._applications.database.connection() as connection:
             rows = connection.execute(
                 """SELECT id, deadline, follow_up_date FROM applications
                    WHERE status NOT IN (?, ?) AND (deadline <= ? OR follow_up_date <= ?) ORDER BY id""",
@@ -102,7 +101,7 @@ class AutomationRepository:
         return candidates
 
 
-def latest_status_event(connection: sqlite3.Connection, application_id: int) -> datetime | None:
+def latest_status_event(connection: Connection, application_id: int) -> datetime | None:
     row = connection.execute(
         """SELECT MAX(event_at) AS latest FROM automation_runs
            WHERE workflow = ? AND application_id = ? AND state = ?""",
@@ -111,14 +110,14 @@ def latest_status_event(connection: sqlite3.Connection, application_id: int) -> 
     return datetime.fromisoformat(row["latest"]) if row["latest"] else None
 
 
-def update_application_status(connection: sqlite3.Connection, application_id: int, status: Status) -> None:
+def update_application_status(connection: Connection, application_id: int, status: Status) -> None:
     connection.execute(
-        "UPDATE applications SET status = ?, has_been_submitted = MAX(has_been_submitted, ?) WHERE id = ?",
-        (status, status != Status.SAVED, application_id),
+        "UPDATE applications SET status = ?, has_been_submitted = CASE WHEN ? = 1 THEN 1 ELSE has_been_submitted END WHERE id = ?",
+        (status, int(status != Status.SAVED), application_id),
     )
 
 
-def weekly_performance(connection: sqlite3.Connection, start: date, end: date) -> dict[str, JsonValue]:
+def weekly_performance(connection: Connection, start: date, end: date) -> dict[str, JsonValue]:
     statuses = dict.fromkeys(Status, 0)
     for row in connection.execute(
         """
@@ -146,7 +145,7 @@ def _event_time(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat(timespec="microseconds") if value else None
 
 
-def _execution(row: sqlite3.Row) -> Execution:
+def _execution(row: Row) -> Execution:
     return Execution(
         id=row["id"], workflow=Workflow(row["workflow"]), event_key=row["event_key"], state=RunState(row["state"]),
         application_id=row["application_id"], attempts=row["attempts"], replays=row["replays"], result=json.loads(row["result"]),

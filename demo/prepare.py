@@ -9,7 +9,7 @@ from secrets import token_urlsafe
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SECRET_NAMES = ("api_key", "automation_key", "webhook_key", "n8n_encryption_key")
+SECRET_NAMES = ("api_key", "automation_key", "webhook_key", "n8n_encryption_key", "postgres_password")
 NATIVE_API = "http://127.0.0.1:8000/"
 COMPOSE_API = "http://backend:8000/"
 

@@ -95,3 +95,16 @@ def test_synthetic_seed_is_importable_and_repeatable(
         repeated = backend.import_applications(content)
         assert (repeated.added, repeated.skipped_duplicates) == (0, len(records))
         assert len(backend.list_applications("", None)) == len(records)
+
+
+def test_hosted_sandbox_uses_disposable_sessions_and_synthetic_cv() -> None:
+    from streamlit.testing.v1 import AppTest
+
+    sandbox = AppTest.from_file(str(ROOT / "portfolio.py"), default_timeout=20).run()
+    assert not sandbox.exception and not sandbox.error
+    assert sandbox.metric[0].value == "6"
+    assert not sandbox.file_uploader
+    next(button for button in sandbox.button if button.label == "Analyze match").click().run()
+    assert not sandbox.exception and not sandbox.error
+    assert any(metric.label == "Compatibility score" for metric in sandbox.metric)
+    assert AppTest.from_file(str(ROOT / "portfolio.py")).run().metric[0].value == "6"

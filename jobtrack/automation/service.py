@@ -1,6 +1,5 @@
 """Workflow entry points for authenticated intake, reminders and reporting."""
 
-import sqlite3
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 
@@ -10,6 +9,7 @@ from jobtrack.automation.models import (
     Attempt, Execution, NotificationSink, Outcome, RetriesExhausted, RetryableFailure, RunState, StatusEvent, Workflow,
 )
 from jobtrack.automation.repository import AutomationRepository, latest_status_event, update_application_status, weekly_performance
+from jobtrack.database import Connection
 from jobtrack.models import ApplicationDetails, Status, ValidationError
 from jobtrack.repository import ApplicationNotFound, DuplicateApplication, insert_application, read_application
 
@@ -27,7 +27,7 @@ class AutomationService:
     def ingest(self, source: str, event_id: str, details: ApplicationDetails) -> Execution:
         details = details.validated()
 
-        def action(connection: sqlite3.Connection) -> Outcome:
+        def action(connection: Connection) -> Outcome:
             try:
                 application_id = insert_application(connection, details)
             except DuplicateApplication:
@@ -49,7 +49,7 @@ class AutomationService:
             raise ValidationError("Supply a status event timestamp that is not in the future.")
         target = STATUS_TARGETS[event]
 
-        def action(connection: sqlite3.Connection) -> Outcome:
+        def action(connection: Connection) -> Outcome:
             try:
                 item = read_application(connection, application_id)
             except ApplicationNotFound:
@@ -83,7 +83,7 @@ class AutomationService:
     def _reminder(self, application_id: int, kind: str, due: date) -> Execution:
         payload = {"application_id": application_id, "kind": kind, "due_on": due.isoformat()}
 
-        def action(connection: sqlite3.Connection) -> Outcome:
+        def action(connection: Connection) -> Outcome:
             try:
                 item = read_application(connection, application_id)
             except ApplicationNotFound:
@@ -105,7 +105,7 @@ class AutomationService:
         end = start + timedelta(weeks=1)
         payload = {"week_start": start.isoformat()}
 
-        def action(connection: sqlite3.Connection) -> Outcome:
+        def action(connection: Connection) -> Outcome:
             report = {
                 **payload, "week_end": (end - timedelta(days=1)).isoformat(),
                 **weekly_performance(connection, start, end),

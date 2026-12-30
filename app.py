@@ -127,13 +127,16 @@ def refresh_with_message(message: str, level: Literal["success", "warning"] = "s
     st.rerun()
 
 
-def show_csv_tools(backend: BackendClient) -> None:
-    with st.expander("Import and export CSV", icon=":material/swap_vert:"):
-        st.caption("Import UTF-8 CSV files with company and title columns, or download all tracked applications.")
+def show_csv_tools(backend: BackendClient, *, demo: bool = False) -> None:
+    with st.expander("Export CSV" if demo else "Import and export CSV", icon=":material/swap_vert:"):
+        if not demo:
+            st.caption("Import UTF-8 CSV files with company and title columns, or download all tracked applications.")
         st.download_button(
             "Export all applications", data=backend.export_applications,
             file_name="jobtrack-applications.csv", mime="text/csv", on_click="ignore", icon=":material/download:",
         )
+        if demo:
+            return
         upload_version = st.session_state.get("csv_upload_version", 0)
         upload = st.file_uploader("Upload applications CSV", type="csv", key=f"csv_upload_{upload_version}")
         if not st.button("Import applications", disabled=upload is None) or upload is None:
@@ -152,7 +155,7 @@ def show_csv_tools(backend: BackendClient) -> None:
             refresh_with_message(f"Imported {result.added} {applications}. Skipped {result.skipped_duplicates} {duplicates}.")
 
 
-def show_applications(backend: BackendClient) -> None:
+def show_applications(backend: BackendClient, *, demo: bool = False) -> None:
     with st.expander("Add application", icon=":material/add_circle:"):
         blank = ApplicationDetails("", "", "", "", "", None, Status.APPLIED)
         details = application_form("add", "Add application", blank)
@@ -167,7 +170,7 @@ def show_applications(backend: BackendClient) -> None:
             else:
                 refresh_with_message("Application added.")
 
-    show_csv_tools(backend)
+    show_csv_tools(backend, demo=demo)
     search_column, status_column = st.columns([3, 1])
     query = search_column.text_input("Search applications", placeholder="Company, job title, or location")
     status = status_column.selectbox(
@@ -188,10 +191,12 @@ def show_applications(backend: BackendClient) -> None:
         st.info("No applications yet. Add a role to start tracking it.")
 
 
-def main() -> None:
+def main(backend: BackendClient | None = None, *, sample_cv: bytes | None = None) -> None:
     st.set_page_config(page_title="JobTrack AI", page_icon="📋", layout="wide")
     st.title("JobTrack AI")
     st.caption("Track your job search from saved roles to offers.")
+    if sample_cv is not None:
+        st.info("Portfolio sandbox. Use fictional details only. Changes stay in this browser session. CV matching uses a local mock, and notifications are simulated.")
 
     notice = st.session_state.pop("notice", None)
     if notice:
@@ -202,7 +207,7 @@ def main() -> None:
             st.warning(message)
 
     try:
-        backend = configured_backend()
+        backend = backend or configured_backend()
         statistics = backend.dashboard()
     except BackendError as exc:
         st.error(str(exc))
@@ -213,9 +218,9 @@ def main() -> None:
         show_dashboard(statistics.status_counts, {week.week_start: week.count for week in statistics.weekly_counts})
         show_automation_activity(backend)
     with applications:
-        show_applications(backend)
+        show_applications(backend, demo=sample_cv is not None)
     with matcher:
-        show_matcher(backend)
+        show_matcher(backend, sample_cv=sample_cv)
 
 
 if __name__ == "__main__":

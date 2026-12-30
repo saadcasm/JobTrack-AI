@@ -1,6 +1,18 @@
 # JobTrack AI
 
-JobTrack AI 0.5 is a local job application tracker with a Streamlit frontend, a FastAPI backend, SQLite, and optional n8n workflows. The dashboard shows application statistics and automation activity. You can also manage applications and compare a PDF CV with a saved job description.
+Job searches spread across emails, spreadsheets, and job boards. JobTrack AI brings saved roles, applications, deadlines, and follow-ups into one workspace.
+
+- **Track applications** with searchable records, status and weekly charts, duplicate checks, and CSV import and export.
+- **Automate follow-ups** with n8n intake and status webhooks, deadline reminders, weekly reports, and a visible retry ledger.
+- **Compare a CV with a role** using PDF extraction, an evidence-based score, and suggestions that refer to the supplied CV. The demo uses a **local mock matcher** and **mock notifications**. It calls no live AI model and sends no email.
+
+**Stack:** Python, Streamlit, FastAPI, Pydantic, PostgreSQL, SQLite, n8n, Docker Compose, and pytest.
+
+Start with the [local Docker demo](#run-the-local-portfolio-demo-with-docker) to try the full stack.
+
+![JobTrack dashboard with synthetic applications and automation activity](docs/screenshots/dashboard.png)
+
+[Run the Docker demo](#run-the-local-portfolio-demo-with-docker) · [See the applications screen](docs/screenshots/applications.png) · [Browser hosting](#browser-hosting)
 
 ## Run the local portfolio demo with Docker
 
@@ -15,7 +27,7 @@ docker compose exec backend python -m demo.seed
 
 Open the [Streamlit dashboard](http://127.0.0.1:8501), [Swagger API docs](http://127.0.0.1:8000/docs), or [n8n editor](http://localhost:5678). The dashboard starts with six fictional applications across all six statuses, including a deadline and a follow-up that the reminder workflow can pick up today. Dates are relative to the day of the first seed, and links use reserved `.example` domains. The seed uses the authenticated CSV import API. Running it again skips duplicates. Try filtering by status, editing a note, and exporting a CSV.
 
-`demo.prepare` generates four distinct values in the Git-ignored `.secrets/` directory and keeps existing keys on repeat runs. Keep the directory private and retain it across restarts. The three mounted secrets are readable by the containers' unprivileged users through their individual mounts. The fourth value is the n8n ingress key. Compose reads only port settings from the example `.env`. You can change those ports if they are occupied. Use [Swagger's Authorize dialog](http://127.0.0.1:8000/docs) with the value from `.secrets/api_key` to try protected endpoints.
+`demo.prepare` generates five distinct values in the Git-ignored `.secrets/` directory and keeps existing keys on repeat runs. Keep the directory private and retain it across restarts. The mounted secrets are readable by the containers' unprivileged users through their individual mounts. The n8n ingress key is assigned in the editor. Compose reads only port settings from the example `.env`. You can change those ports if they are occupied. Use [Swagger's Authorize dialog](http://127.0.0.1:8000/docs) with the value from `.secrets/api_key` to try protected endpoints.
 
 ### Networking and n8n
 
@@ -26,11 +38,11 @@ flowchart LR
     Browser -->|localhost:5678| N8N[n8n]
     UI -->|backend:8000 and application key| API
     N8N -->|backend:8000 and scoped key| API
-    API --> DB[(jobtrack_data)]
+    API -->|Private Compose network| DB[(PostgreSQL / postgres_data)]
     N8N --> Workflows[(n8n_data)]
 ```
 
-All three published ports bind to IPv4 loopback on the host. The Compose bridge resolves `backend` between containers. FastAPI accepts loopback Host values and the exact `backend` service name. Browser requests with an Origin header must match the API's own origin. Streamlit sends its API key server-side. Port overrides affect host URLs only. This setup uses local HTTP, the mock CV matching provider, and the mock notification sink.
+The three browser-facing ports bind to IPv4 loopback. The Compose network resolves `backend` and `postgres` by service name. PostgreSQL has no published host port and receives its password through a mounted secret. FastAPI accepts loopback Host values and the exact `backend` service name. Browser requests with an Origin header must match the API's own origin. Streamlit sends its API key server-side. Port overrides affect host URLs only. This setup uses local HTTP, the mock CV matching provider, and the mock notification sink.
 
 1. Open n8n and set up its local owner account if prompted. Use a demo address such as `owner@example.test` and a unique password. The owner setup is local and does not send an email.
 2. Import all five JSON files from `.demo-workflows/`. The preparation script copies the tracked workflows and changes their API URLs to `http://backend:8000`.
@@ -48,22 +60,34 @@ Webhook testing requires a request from the same machine. Workflow import, crede
 ### Stop, back up, and reset
 
 - `docker compose stop` pauses the demo. Resume it with `docker compose up -d --wait`.
-- `docker compose down` removes the containers and project network. Named volumes retain the demo database, n8n workflows, and n8n credentials across restarts.
-- To back up both volumes, stop the demo first for a consistent SQLite snapshot. The commands below create a new timestamped backup directory. Keep the archives and a secure copy of the `.secrets/` directory private. The n8n encryption key is needed to recover its stored credentials.
+- `docker compose down` removes the containers and project network. The `postgres_data` and `n8n_data` volumes retain the demo database, n8n workflows, and n8n credentials across restarts.
+- To back up both services, stop the frontend, API, and n8n first. Leave PostgreSQL running so `pg_dump` can read it. The commands below create a new timestamped backup directory. Keep the archives and a secure copy of the `.secrets/` directory private. The n8n encryption key is needed to recover its stored credentials.
 
   ```bash
-  docker compose stop
+  docker compose stop frontend backend n8n
   umask 077
   backup_dir="backups/$(date -u +%Y%m%dT%H%M%SZ)"
   mkdir -p "$backup_dir"
-  docker compose run --rm --no-deps -T --entrypoint tar backend -C /data -czf - . > "$backup_dir/jobtrack-data.tgz"
+  docker compose exec -T postgres pg_dump -U jobtrack -d jobtrack -Fc > "$backup_dir/jobtrack-postgres.dump"
   docker compose run --rm --no-deps -T --entrypoint tar n8n -C /home/node/.n8n -czf - . > "$backup_dir/n8n-data.tgz"
-  tar -tzf "$backup_dir/jobtrack-data.tgz"
+  docker compose exec -T postgres pg_restore --list < "$backup_dir/jobtrack-postgres.dump"
   tar -tzf "$backup_dir/n8n-data.tgz"
   docker compose up -d --wait
   ```
 
 - To erase the demo, run `docker compose down --volumes` from the demo project. This deletes both demo volumes, including any applications, owner account, workflows, and credentials you added. Keep `.secrets/`, then repeat startup, seeding, and n8n setup for a fresh demo. The native installation's `data/` directory is outside this Compose project.
+
+### SQLite and PostgreSQL data
+
+Compose initializes a fresh PostgreSQL 17 demo database and uses the synthetic seed above. It does not import the native `data/jobtrack.sqlite3` or the previous Compose SQLite volume (`jobtrack-demo_jobtrack_data` by default). Keep those files or volumes if you need that history. The native SQLite setup below can still open existing SQLite data with the original migrations. CSV export/import can transfer application fields between installations, but it does not carry saved descriptions, submission history, or automation receipts. Use only synthetic records in demos intended for sharing.
+
+## Browser hosting
+
+The repository includes [portfolio.py](portfolio.py), a Streamlit Community Cloud entry point. It gives each browser session a temporary SQLite database seeded with synthetic applications, runs the existing FastAPI routes in process, and offers a built-in fictional CV. CSV export, tracker edits, filtering, and mock scoring run in the sandbox. CSV and PDF uploads, n8n, and PostgreSQL are part of the local setup. Browser session state is disposable. To try the entry point locally, install the requirements and run `python -m streamlit run portfolio.py`.
+
+[Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud) is free and requires the repository owner to [authorize access to the GitHub repository](https://docs.streamlit.io/deploy/streamlit-community-cloud/get-started/connect-your-github-account). For deployment, choose this repository, branch `main`, and entry point `portfolio.py`. Select Python 3.13 and leave deployment secrets empty. Apps [sleep after 12 idle hours and are subject to resource limits](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app). Visitors can wake a sleeping app.
+
+Azure Container Apps offers a [monthly free consumption grant](https://azure.microsoft.com/en-us/pricing/details/container-apps/), with metered charges above it. The [Azure free account](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account) requires a payment card and its credits expire after 30 days. The local demo uses no cloud resources.
 
 ## Set up and run without Docker
 
@@ -136,7 +160,7 @@ The [OpenAPI document](http://127.0.0.1:8000/openapi.json) describes the request
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /health` | Check API and SQLite readiness. |
+| `GET /health` | Check API and database readiness. |
 | `GET /applications` | List applications with optional `search` and `status` filters. |
 | `POST /applications` | Create an application. |
 | `GET`, `PUT`, `DELETE /applications/{id}` | Read, replace, or delete an application. |
@@ -297,10 +321,10 @@ External analysis requires a fresh consent checkbox for every run. When you cons
 | `jobtrack/automation/` | Executes workflow actions, records mock notifications and attempts, and renders automation activity. |
 | `n8n/` | Importable workflow JSON and example application, status, reminder, and report data. |
 | `compose.yaml`, `Dockerfile` | Loopback-only demo services, health checks, mounted credentials, and named data volumes. |
-| `demo/` | Synthetic application records, credential and workflow preparation, and an API-backed seed command. |
+| `demo/`, `portfolio.py` | Synthetic application records, workflow preparation, and the isolated browser sandbox. |
 | `jobtrack/dashboard.py` | Displays KPI cards, the status distribution, and the weekly application chart. |
 | `jobtrack/models.py` | Defines typed application records, statuses, and shared input validation. |
-| `jobtrack/repository.py` | Reads and writes records, runs searches and statistics queries, and applies duplicate checks during writes. |
+| `jobtrack/database.py`, `jobtrack/repository.py` | Connects to SQLite or PostgreSQL, reads and writes records, runs searches and statistics queries, and applies duplicate checks during writes. |
 | `jobtrack/migrations.py` | Upgrades the SQLite schema in version order inside a transaction. |
 | `jobtrack/duplicates.py` | Defines how listing URLs and role details are compared for duplicates. |
 | `jobtrack/csv_io.py` | Reads, validates, and writes the application CSV format. |
@@ -314,22 +338,11 @@ External analysis requires a fresh consent checkbox for every run. When you cons
 
 With the virtual environment activated, run `python -m pytest` from the project folder.
 
-### Docker demo verification
+### Portfolio release verification
 
-Verified on macOS with Apple Silicon, Docker Engine 28.1.1, and Compose 2.36.0. The clean test project used separate volumes, test credentials, and alternate loopback ports. Nothing was written to the native application's database.
+The suite passed **235 tests** in the Docker backend with a real PostgreSQL 17 test schema. The PostgreSQL test checks concurrent duplicate prevention, Unicode search, updates and deletion, CSV export, job descriptions, dashboard statistics, and the automation ledger. GitHub Actions also runs the test suite with PostgreSQL on Linux. For a native test run without a test database, the PostgreSQL case is skipped. Set `JOBTRACK_TEST_POSTGRES_DSN` to a disposable database where the test user can create a schema to include it.
 
-| Check | Result |
-| --- | --- |
-| Build and startup | All three containers reached healthy status. The dashboard server, Swagger route, and n8n editor responded. |
-| API access | Unauthenticated requests, a foreign Host and Origin, and use of the automation key on a tracker route were rejected. Authenticated filtering worked and CV matching was configured for the mock provider. |
-| Demo seed | Added six applications, then skipped all six when rerun. |
-| Real n8n | Imported all five workflows. Verified authenticated intake and duplicate replay, interview and rejection updates, and manual executions of reminders and the weekly report. Notification delivery was mocked. |
-| Dashboard | Streamlit's app test ran inside the frontend container against the live API and showed seven applications and six successful activity rows after the workflow checks. |
-| Persistence and backup | Both documented volume archives contained their SQLite database. After container recreation, applications and activity remained and the published n8n webhook still authenticated and replayed the existing execution. |
-| Reset | Removing the test volumes recreated an empty tracker and n8n instance. Seeding added six fresh applications. |
-| Python tests | All 233 passed. |
-
-The Docker check exercised manual triggers for the scheduled workflows. It did not wait for the cron schedules, restore the archives, or test a Linux, Windows, or Intel host.
+On Docker Desktop for Apple Silicon, the four services reached healthy status from a clean start. Real n8n accepted authenticated intake, replayed duplicates, processed an interview and a rejection, and manually ran the reminders and weekly report. The live Streamlit dashboard displayed the resulting activity. A PostgreSQL archive restored into a separate test database. JobTrack records and n8n credentials persisted after container recreation. Cron timing and additional host platforms remain unverified.
 
 ### v0.5 review verification
 

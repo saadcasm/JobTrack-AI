@@ -42,7 +42,7 @@ def _edit_description(backend: BackendClient) -> DescriptionResponse | None:
     return description
 
 
-def show_matcher(backend: BackendClient) -> None:
+def show_matcher(backend: BackendClient, *, sample_cv: bytes | None = None) -> None:
     description_column, cv_column = st.columns(2)
     with description_column.container(border=True):
         st.subheader("Job description")
@@ -55,13 +55,17 @@ def show_matcher(backend: BackendClient) -> None:
 
     with cv_column.container(border=True):
         st.subheader("CV")
-        st.caption("Upload a PDF with selectable text. JobTrack keeps the CV and results in this session.")
-        upload = st.file_uploader("Upload CV PDF", type="pdf", max_upload_size=MAX_PDF_MB, key="matcher_cv")
-        if upload is None:
-            st.session_state.pop("cv_preview", None)
-            _clear_result()
-            return
-        content = upload.getvalue()
+        if sample_cv is not None:
+            st.caption("This demo uses a built-in fictional CV.")
+            content = sample_cv
+        else:
+            st.caption("Upload a PDF with selectable text. JobTrack keeps the CV and results in this session.")
+            upload = st.file_uploader("Upload CV PDF", type="pdf", max_upload_size=MAX_PDF_MB, key="matcher_cv")
+            if upload is None:
+                st.session_state.pop("cv_preview", None)
+                _clear_result()
+                return
+            content = upload.getvalue()
         preview_key = (backend.base_url, sha256(content).hexdigest())
         preview = st.session_state.get("cv_preview")
         if preview is None or preview[0] != preview_key:

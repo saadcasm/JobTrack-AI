@@ -1,14 +1,12 @@
-"""SQLite persistence and queries for job applications."""
+"""Database persistence and queries for job applications."""
 
-import sqlite3
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
+from jobtrack.database import Connection, Database, Row
 from jobtrack.duplicates import ApplicationIdentity, DuplicateIndex
-from jobtrack.migrations import migrate
 from jobtrack.models import Application, ApplicationDetails, JobDescription, Status, validate_job_description
 
 
@@ -31,63 +29,48 @@ class ImportResult:
 
 
 class ApplicationRepository:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, postgres_dsn: str = "", postgres_password: str = "") -> None:
         self.path = path
-
-    @contextmanager
-    def connection(self) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path)
-        try:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA foreign_keys = ON")
-            connection.create_function("casefold", 1, str.casefold, deterministic=True)
-            with connection:
-                yield connection
-        finally:
-            connection.close()
+        self.database = Database(path, postgres_dsn=postgres_dsn, postgres_password=postgres_password)
 
     def initialize(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connection() as connection:
-            migrate(connection)
+        self.database.initialize()
 
     def check_database(self) -> None:
-        with self.connection() as connection:
+        with self.database.connection() as connection:
             connection.execute("SELECT id FROM applications LIMIT 1").fetchone()
             connection.execute("SELECT id FROM job_descriptions LIMIT 1").fetchone()
             connection.execute("SELECT id FROM automation_runs LIMIT 1").fetchone()
             connection.execute("SELECT run_id FROM automation_attempts LIMIT 1").fetchone()
 
     def get(self, application_id: int) -> Application:
-        with self.connection() as connection:
+        with self.database.connection() as connection:
             return read_application(connection, application_id)
 
     def save_job_description(self, text: str, description_id: int | None = None) -> int:
         text = validate_job_description(text)
-        with self.connection() as connection:
+        with self.database.connection() as connection:
             if description_id is None:
-                cursor = connection.execute("INSERT INTO job_descriptions (text) VALUES (?)", (text,))
-                assert cursor.lastrowid is not None
-                return cursor.lastrowid
+                row = connection.execute("INSERT INTO job_descriptions (text) VALUES (?) RETURNING id", (text,)).fetchone()
+                assert row is not None
+                return row["id"]
             cursor = connection.execute("UPDATE job_descriptions SET text = ? WHERE id = ?", (text, description_id))
             if cursor.rowcount == 0:
                 raise JobDescriptionNotFound(description_id)
             return description_id
 
     def list_job_descriptions(self) -> list[JobDescription]:
-        with self.connection() as connection:
+        with self.database.connection() as connection:
             rows = connection.execute("SELECT id, text FROM job_descriptions ORDER BY id DESC")
             return [JobDescription(row["id"], row["text"]) for row in rows]
 
     def add(self, details: ApplicationDetails) -> int:
-        with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self.database.connection(write=True) as connection:
             return insert_application(connection, details)
 
     def update(self, application_id: int, details: ApplicationDetails) -> None:
         details = details.validated()
-        with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self.database.connection(write=True) as connection:
             previous = connection.execute(
                 "SELECT company, title, location, url FROM applications WHERE id = ?", (application_id,)
             ).fetchone()
@@ -102,16 +85,15 @@ class ApplicationRepository:
                 """
                 UPDATE applications
                 SET company = ?, title = ?, location = ?, salary = ?, url = ?, application_date = ?, status = ?,
-                    deadline = ?, notes = ?, follow_up_date = ?, has_been_submitted = MAX(has_been_submitted, ?)
+                    deadline = ?, notes = ?, follow_up_date = ?, has_been_submitted = CASE WHEN ? = 1 THEN 1 ELSE has_been_submitted END
                 WHERE id = ?
                 """,
-                (*_values(details), details.status != Status.SAVED, application_id),
+                (*_values(details), int(details.status != Status.SAVED), application_id),
             )
 
     def import_applications(self, records: Iterable[ApplicationDetails]) -> ImportResult:
         added = skipped = 0
-        with self.connection() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self.database.connection(write=True) as connection:
             index = _duplicate_index(connection)
             for record in records:
                 details = record.validated()
@@ -125,7 +107,7 @@ class ApplicationRepository:
         return ImportResult(added, skipped)
 
     def delete(self, application_id: int) -> None:
-        with self.connection() as connection:
+        with self.database.connection(write=True) as connection:
             cursor = connection.execute("DELETE FROM applications WHERE id = ?", (application_id,))
             if cursor.rowcount == 0:
                 raise ApplicationNotFound(application_id)
@@ -134,42 +116,38 @@ class ApplicationRepository:
         sql = "SELECT * FROM applications WHERE 1 = 1"
         params: list[str] = []
         term = query.strip().casefold()
-        if term:
-            sql += """
-                AND (instr(casefold(company), ?) > 0 OR instr(casefold(title), ?) > 0
-                     OR instr(casefold(location), ?) > 0)
-            """
-            params.extend((term, term, term))
         if status is not None:
             sql += " AND status = ?"
             params.append(status.value)
-        sql += " ORDER BY application_date DESC, id DESC"
-        with self.connection() as connection:
-            return [_application(row) for row in connection.execute(sql, params)]
+        sql += " ORDER BY application_date DESC NULLS LAST, id DESC"
+        with self.database.connection() as connection:
+            return [
+                _application(row) for row in connection.execute(sql, params)
+                if not term or any(term in row[field].casefold() for field in ("company", "title", "location"))
+            ]
 
     def status_counts(self) -> dict[Status, int]:
-        with self.connection() as connection:
+        with self.database.connection() as connection:
             return _status_counts(connection)
 
     def weekly_counts(self, as_of: date) -> dict[date, int]:
         """Count dated submissions in the eight Monday-start weeks ending at as_of."""
-        with self.connection() as connection:
+        with self.database.connection() as connection:
             return _weekly_counts(connection, as_of)
 
     def dashboard_counts(self, as_of: date) -> tuple[dict[Status, int], dict[date, int]]:
-        with self.connection() as connection:
-            connection.execute("BEGIN")
+        with self.database.connection(snapshot=True) as connection:
             return _status_counts(connection), _weekly_counts(connection, as_of)
 
 
-def _status_counts(connection: sqlite3.Connection) -> dict[Status, int]:
+def _status_counts(connection: Connection) -> dict[Status, int]:
     counts = dict.fromkeys(Status, 0)
     for row in connection.execute("SELECT status, COUNT(*) AS count FROM applications GROUP BY status"):
         counts[Status(row["status"])] = row["count"]
     return counts
 
 
-def _weekly_counts(connection: sqlite3.Connection, as_of: date) -> dict[date, int]:
+def _weekly_counts(connection: Connection, as_of: date) -> dict[date, int]:
     current_week = as_of - timedelta(days=as_of.weekday())
     counts = dict.fromkeys((current_week - timedelta(weeks=offset) for offset in range(7, -1, -1)), 0)
     daily_counts = connection.execute(
@@ -187,14 +165,14 @@ def _weekly_counts(connection: sqlite3.Connection, as_of: date) -> dict[date, in
     return counts
 
 
-def read_application(connection: sqlite3.Connection, application_id: int) -> Application:
+def read_application(connection: Connection, application_id: int) -> Application:
     row = connection.execute("SELECT * FROM applications WHERE id = ?", (application_id,)).fetchone()
     if row is None:
         raise ApplicationNotFound(application_id)
     return _application(row)
 
 
-def insert_application(connection: sqlite3.Connection, details: ApplicationDetails) -> int:
+def insert_application(connection: Connection, details: ApplicationDetails) -> int:
     """Insert into an active write transaction using the standard duplicate rules."""
     details = details.validated()
     if _duplicate_index(connection).contains(_identity(details)):
@@ -202,29 +180,29 @@ def insert_application(connection: sqlite3.Connection, details: ApplicationDetai
     return _insert(connection, details)
 
 
-def _insert(connection: sqlite3.Connection, details: ApplicationDetails) -> int:
-    cursor = connection.execute(
+def _insert(connection: Connection, details: ApplicationDetails) -> int:
+    row = connection.execute(
         """
         INSERT INTO applications (
             company, title, location, salary, url, application_date, status, deadline, notes, follow_up_date,
             has_been_submitted
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
         """,
-        (*_values(details), details.status != Status.SAVED),
-    )
-    assert cursor.lastrowid is not None
-    return cursor.lastrowid
+        (*_values(details), int(details.status != Status.SAVED)),
+    ).fetchone()
+    assert row is not None
+    return row["id"]
 
 
 def _identity(details: ApplicationDetails) -> ApplicationIdentity:
     return ApplicationIdentity.from_fields(details.company, details.title, details.location, details.url)
 
 
-def _row_identity(row: sqlite3.Row) -> ApplicationIdentity:
+def _row_identity(row: Row) -> ApplicationIdentity:
     return ApplicationIdentity.from_fields(row["company"], row["title"], row["location"], row["url"])
 
 
-def _duplicate_index(connection: sqlite3.Connection, excluded_id: int | None = None) -> DuplicateIndex:
+def _duplicate_index(connection: Connection, excluded_id: int | None = None) -> DuplicateIndex:
     index = DuplicateIndex()
     for row in connection.execute("SELECT id, company, title, location, url FROM applications"):
         if row["id"] != excluded_id:
@@ -247,7 +225,7 @@ def _values(details: ApplicationDetails) -> tuple[str | None, ...]:
     )
 
 
-def _application(row: sqlite3.Row) -> Application:
+def _application(row: Row) -> Application:
     return Application(
         id=row["id"],
         details=ApplicationDetails(

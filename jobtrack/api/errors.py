@@ -3,6 +3,7 @@
 import logging
 import sqlite3
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -99,10 +100,11 @@ def install_error_handlers(app: FastAPI) -> None:
         LOGGER.error("Database operation failed (%s)", type(exc).__name__)
         return _error(
             503, "database_unavailable",
-            "Could not open the database or complete the operation. Check that the database folder is writable and try again.",
+            "Could not open the database or complete the operation. Check the database configuration and try again.",
         )
 
     app.add_exception_handler(sqlite3.Error, database_error)
+    app.add_exception_handler(psycopg.Error, database_error)
     app.add_exception_handler(DatabaseUnavailable, database_error)
 
     @app.exception_handler(Exception)
