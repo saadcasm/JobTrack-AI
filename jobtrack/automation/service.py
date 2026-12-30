@@ -113,7 +113,8 @@ class AutomationService:
             receipt = self._record_notification(report)
             return Outcome(RunState.SUCCEEDED, {"action": "weekly_report_recorded", "notification": receipt})
 
-        output = self._repository.execute(Workflow.REPORT, start.isoformat(), payload, action)
+        # Older receipts keep their original result. A rerun can record one corrected report per week.
+        output = self._repository.execute(Workflow.REPORT, f"{start.isoformat()}:v2", payload, action)
         self._check_run_state(output)
         return output
 

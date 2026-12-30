@@ -151,6 +151,47 @@ def test_weekly_report_has_utc_cohort_counts_and_one_mock_delivery(api: TestClie
     assert api.post(path, json={"week_start": "2026-01-06"}).status_code == 422
 
 
+def test_weekly_report_distinguishes_saved_roles_from_submission_history(api: TestClient) -> None:
+    endpoint = "/api/v1/applications"
+
+    def create(company: str, status: str, submitted_on: str | None = "2026-01-05") -> int:
+        response = api.post(endpoint, json={
+            "company": company, "title": "Engineer", "status": status, "application_date": submitted_on,
+        })
+        response.raise_for_status()
+        return response.json()["id"]
+
+    create("Saved only", "Saved")
+    manual = create("Manually submitted", "Saved")
+    automatic = create("Confirmed by interview", "Saved")
+    create("Later withdrawn", "Withdrawn")
+    create("Undated submission", "Applied", None)
+    corrected = create("Corrected submission date", "Applied")
+
+    for application_id, changes in (
+        (manual, {"status": "Applied"}),
+        (manual, {"status": "Saved"}),
+        (corrected, {"application_date": "2026-01-12"}),
+    ):
+        url = f"{endpoint}/{application_id}"
+        details = api.get(url).json()["details"]
+        api.put(url, json={**details, **changes}).raise_for_status()
+    api.post(f"{BASE}/webhooks/status", json={**example("interview"), "application_id": automatic}).raise_for_status()
+
+    report = api.post(f"{BASE}/reports/weekly", json=example("weekly-report")).json()
+    message = report["result"]["notification"]["message"]
+    assert message["submitted"] == 3
+    assert {status: count for status, count in message["current_status_counts"].items() if count} == {
+        "Saved": 1, "Interviewing": 1, "Withdrawn": 1,
+    }
+    update = {**example("rejection"), "application_id": automatic}
+    api.post(f"{BASE}/webhooks/status", json=update).raise_for_status()
+    replay = api.post(f"{BASE}/reports/weekly", json=example("weekly-report")).json()
+    assert replay["replayed"] and replay["result"] == report["result"]
+    next_report = api.post(f"{BASE}/reports/weekly", json={"week_start": "2026-01-12"}).json()
+    assert next_report["result"]["notification"]["message"]["submitted"] == 1
+
+
 def test_temporary_mock_delivery_error_is_sanitized_and_retried(tmp_path: Path, api_client: Callable[..., TestClient]) -> None:
     class Flaky:
         calls = 0

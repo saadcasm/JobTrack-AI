@@ -44,7 +44,7 @@ Every versioned API path requires `X-API-Key`. The application key can access th
 
 ## Upgrade an existing database
 
-Stop both app processes and copy the SQLite file before upgrading. Keep the existing file in place, reinstall dependencies with `python -m pip install -r requirements.txt`, load the API keys, and start the 0.5 backend with the same database path. The backend applies pending migrations transactionally on its first request. Schema 4 adds the workflow ledger and attempt history. Existing applications, IDs, and saved descriptions are preserved.
+Stop both app processes and copy the SQLite file before upgrading. Keep the existing file in place, reinstall dependencies with `python -m pip install -r requirements.txt`, load the API keys, and start the backend with the same database path. The backend applies pending migrations transactionally on its first request. Schema 5 adds submission history for weekly counts. Existing application IDs, fields, job descriptions, and workflow receipts are preserved.
 
 ## Architecture
 
@@ -118,6 +118,10 @@ External matching requests also include `external_consent: true` and the `provid
 | `application-reminders.json` | Records a mock notification for each active deadline or follow-up due by tomorrow, including overdue dates. |
 | `weekly-performance-report.json` | Records a mock report with applications submitted, current status counts for that cohort, and automated interview and rejection changes in the reporting week. |
 
+**What counts as submitted.** A role counts once in the Monday–Sunday week of its recorded application date if it has ever been recorded in a status other than **Saved**. A saved-only role contributes zero even if it has an application date. Moving a saved role to **Applied**, receiving an interview, or recording a rejection supplies submission evidence. Later status changes, including moving the role back to **Saved**, preserve that evidence. The report uses the current application date, so corrections can move a submission to another week. Roles without a date stay out of dated counts. The dashboard's weekly chart uses the same rule.
+
+**Historical limits.** The upgrade infers submission history from the existing status and successful automated status events. Older manual changes are unavailable for roles back in **Saved**. Reports capture the cohort's current statuses at generation time, and later edits leave the existing receipt intact. Rerunning a week that has a report from before this fix records one corrected snapshot. Later replays of the corrected report reuse that snapshot.
+
 Workflow imports start inactive. Assign the credentials before running them. The workflow nodes use local HTTP requests, and reminder and report content appears in **Dashboard → Automation activity → Mock reminders and weekly reports**. To reproduce the historical examples, use a test database and POST `reminders.json` or `weekly-report.json` directly to their API paths with the automation key. Run the reminder example before applying the rejection event, since closed applications are excluded from reminders.
 
 For example, after loading `.env.local` in your test terminal, send the sample intake event to the published workflow.
@@ -160,7 +164,7 @@ sequenceDiagram
 3. Use the search box to match company, job title, or location, and use the status filter to narrow the results.
 4. Choose a record under **Manage an application** to edit it or confirm its deletion.
 
-The dashboard shows every tracked role in its status counts. The weekly chart covers the current week and the previous seven weeks, starting each week on Monday. It counts application dates through today. Undated roles still appear in the status counts.
+The dashboard shows every tracked role in its status counts. The weekly submission chart covers the current week and the previous seven weeks, starting each week on Monday. It counts dated submissions through today. Saved-only and undated roles still appear in the status counts.
 
 JobTrack matches duplicates by listing URL, ignoring known marketing parameters such as `utm_source`, `gclid`, and `fbclid`. Other query parameters, including job IDs, remain part of the match. If either record has no URL, JobTrack compares company, job title, and location, ignoring case and extra whitespace. Distinct listing URLs can coexist for the same role. Duplicates already in an MVP database are retained.
 
@@ -244,6 +248,21 @@ External analysis requires a fresh consent checkbox for every run. When you cons
 ## Run tests
 
 With the virtual environment activated, run `python -m pytest` from the project folder.
+
+### v0.5 review verification
+
+**Real local n8n.** Tested n8n 2.50.22 on Node.js 24.24 with a fresh SQLite test database and a separate `N8N_USER_FOLDER`. All five supplied workflows were imported. The HTTP Request nodes used the scoped backend key and the three Webhook nodes used the separate ingress credential. For this test, only credential bindings and the local backend port were changed in the imported copies. After publishing the webhooks, allow a short time for n8n to register their production URLs. If using the n8n CLI to run a manual trigger while the editor server is running, give the CLI a separate `N8N_RUNNERS_BROKER_PORT`.
+
+| Check | Observed result |
+| --- | --- |
+| Application intake and replay | The webhook rejected an unauthenticated request. Authorized intake created the role. Replaying the same event returned the same execution and application IDs, with one application write. |
+| Interview and rejection webhooks | The submitted role moved from Applied to Interviewing to Rejected. |
+| Deadline and follow-up | The imported reminder workflow's manual trigger recorded one deadline reminder and one follow-up. |
+| Temporary failure | The first reminder request returned HTTP 503. n8n retried it. The deadline recorded a successful second attempt, and the already-recorded follow-up was replayed without duplication. |
+| Weekly report | The imported report workflow's manual trigger recorded one submission, zero Saved-only roles in the cohort, one currently Rejected application, one interview, and one rejection. |
+| Dashboard activity | Streamlit displayed seven successful execution rows. The dashboard test also verified the reminder attempt counts and weekly report row against the live API. |
+
+**Mocked checks.** Notification delivery used the local mock sink. The retry test injected one transient deadline delivery failure through a test-only notifier, while the HTTP response, n8n retry, and SQLite attempt history were real. The scheduled workflows were exercised through their manual triggers. The full Python suite passed **228 tests**, including submission history, migration and old report replay coverage, and the existing automation regressions. All test writes went to disposable databases using synthetic records. No email was sent.
 
 ## Matching evaluation
 

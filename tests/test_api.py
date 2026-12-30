@@ -45,6 +45,9 @@ def test_crud_filters_and_dashboard(api: TestClient) -> None:
     assert api.get(location).json() == item
     assert api.get(records, params={"search": "montréal", "status": "Interviewing"}).json() == [item]
     assert api.get(records, params={"search": "montréal", "status": "Offer"}).json() == []
+    api.post(records, json={
+        "company": "Saved role", "title": "Engineer", "status": "Saved", "application_date": date.today().isoformat(),
+    }).raise_for_status()
     duplicate = api.post(records, json=body)
     assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "duplicate_application"
 
@@ -52,6 +55,7 @@ def test_crud_filters_and_dashboard(api: TestClient) -> None:
     assert updated.json()["details"]["notes"] == "Review the offer"
     stats = api.get(f"{PREFIX}/dashboard").json()
     assert stats["status_counts"]["Offer"] == 1
+    assert stats["status_counts"]["Saved"] == 1
     assert [week["count"] for week in stats["weekly_counts"]] == [0] * 7 + [1]
     deleted = api.delete(location)
     assert deleted.status_code == 204 and deleted.content == b""

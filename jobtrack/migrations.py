@@ -68,6 +68,16 @@ MIGRATIONS = (
         "CREATE INDEX automation_by_application_event ON automation_runs (workflow, application_id, event_at)",
         "CREATE INDEX automation_by_updated_time ON automation_runs (updated_at DESC, id DESC)",
     ),
+    (
+        "ALTER TABLE applications ADD COLUMN has_been_submitted INTEGER NOT NULL DEFAULT 0 CHECK (has_been_submitted IN (0, 1))",
+        """
+        UPDATE applications SET has_been_submitted = 1
+        WHERE status <> 'Saved' OR EXISTS (
+            SELECT 1 FROM automation_runs
+            WHERE workflow = 'status_update' AND state = 'succeeded' AND application_id = applications.id
+        )
+        """,
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

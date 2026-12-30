@@ -141,7 +141,42 @@ def test_v05_migrates_a_v04_database_without_changing_user_records(
         assert api.get("/api/v1/job-descriptions").json() == [{"id": 9, "text": "Saved description"}]
 
     with closing(sqlite3.connect(mvp_database)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
-        assert connection.execute("SELECT * FROM applications ORDER BY id").fetchall() == existing
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 5
+        assert [row[:-1] for row in connection.execute("SELECT * FROM applications ORDER BY id")] == existing
         assert connection.execute("SELECT * FROM job_descriptions ORDER BY id").fetchall() == descriptions
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_submission_migration_uses_available_history_and_preserves_old_reports(
+    mvp_database: Path, api_client: Callable[..., TestClient],
+) -> None:
+    with closing(sqlite3.connect(mvp_database)) as connection, connection:
+        for statements in MIGRATIONS[1:4]:
+            for statement in statements:
+                connection.execute(statement)
+        connection.execute("UPDATE applications SET application_date = '2026-01-05' WHERE id IN (17, 29)")
+        connection.execute("""
+            INSERT INTO applications (id, company, title, location, salary, url, application_date, status)
+            VALUES (30, 'Historical', 'Engineer', '', '', '', '2026-01-05', 'Saved')
+        """)
+        connection.execute("""
+            INSERT INTO automation_runs (workflow, event_key, request_hash, state, application_id, result, created_at, updated_at)
+            VALUES ('status_update', 'mock-inbox:old-interview', 'old-hash', 'succeeded', 30,
+                    '{"action":"status_changed","status":"Interviewing"}', '2026-01-06T12:00:00Z', '2026-01-06T12:00:00Z'),
+                   ('weekly_report', '2026-01-05', 'old-report-hash', 'succeeded', NULL,
+                    '{"notification":{"message":{"submitted":3}}}', '2026-01-12T12:00:00Z', '2026-01-12T12:00:00Z')
+        """)
+        connection.execute("PRAGMA user_version = 4")
+
+    with api_client(mvp_database) as api:
+        path = "/api/v1/automation/reports/weekly"
+        fixed = api.post(path, json={"week_start": "2026-01-05"}).json()
+        assert fixed["result"]["notification"]["message"]["submitted"] == 2
+        assert api.post(path, json={"week_start": "2026-01-05"}).json()["id"] == fixed["id"]
+        recorded = api.get("/api/v1/automation/activity").json()["recent"]
+        assert next(row for row in recorded if row["event_key"] == "2026-01-05")["result"]["notification"]["message"]["submitted"] == 3
+
+    with closing(sqlite3.connect(mvp_database)) as connection:
+        assert connection.execute("SELECT id, has_been_submitted FROM applications ORDER BY id").fetchall() == [
+            (17, 1), (29, 0), (30, 1),
+        ]

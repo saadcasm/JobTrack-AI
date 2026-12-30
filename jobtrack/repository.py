@@ -102,10 +102,10 @@ class ApplicationRepository:
                 """
                 UPDATE applications
                 SET company = ?, title = ?, location = ?, salary = ?, url = ?, application_date = ?, status = ?,
-                    deadline = ?, notes = ?, follow_up_date = ?
+                    deadline = ?, notes = ?, follow_up_date = ?, has_been_submitted = MAX(has_been_submitted, ?)
                 WHERE id = ?
                 """,
-                (*_values(details), application_id),
+                (*_values(details), details.status != Status.SAVED, application_id),
             )
 
     def import_applications(self, records: Iterable[ApplicationDetails]) -> ImportResult:
@@ -152,7 +152,7 @@ class ApplicationRepository:
             return _status_counts(connection)
 
     def weekly_counts(self, as_of: date) -> dict[date, int]:
-        """Count dated applications in the eight Monday-start weeks ending at as_of."""
+        """Count dated submissions in the eight Monday-start weeks ending at as_of."""
         with self.connection() as connection:
             return _weekly_counts(connection, as_of)
 
@@ -176,7 +176,7 @@ def _weekly_counts(connection: sqlite3.Connection, as_of: date) -> dict[date, in
         """
         SELECT application_date, COUNT(*) AS count
         FROM applications
-        WHERE application_date BETWEEN ? AND ?
+        WHERE has_been_submitted = 1 AND application_date BETWEEN ? AND ?
         GROUP BY application_date
         """,
         (next(iter(counts)).isoformat(), as_of.isoformat()),
@@ -206,10 +206,11 @@ def _insert(connection: sqlite3.Connection, details: ApplicationDetails) -> int:
     cursor = connection.execute(
         """
         INSERT INTO applications (
-            company, title, location, salary, url, application_date, status, deadline, notes, follow_up_date
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            company, title, location, salary, url, application_date, status, deadline, notes, follow_up_date,
+            has_been_submitted
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        _values(details),
+        (*_values(details), details.status != Status.SAVED),
     )
     assert cursor.lastrowid is not None
     return cursor.lastrowid

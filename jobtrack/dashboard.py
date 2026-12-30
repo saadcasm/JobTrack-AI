@@ -38,8 +38,8 @@ def show_dashboard(counts: dict[Status, int], weekly: dict[date, int]) -> None:
         st.caption("Current status across all tracked roles")
         st.altair_chart(_status_chart(counts), theme=None, width="stretch")
     with weekly_panel.container(border=True):
-        st.subheader("Weekly applications")
-        st.caption("Last eight weeks by application date · weeks start Monday")
+        st.subheader("Weekly submissions")
+        st.caption("Last eight weeks by recorded submission date · weeks start Monday")
         st.altair_chart(_weekly_chart(weekly), theme=None, width="stretch")
 
 

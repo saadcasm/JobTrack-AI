@@ -112,13 +112,20 @@ def latest_status_event(connection: sqlite3.Connection, application_id: int) -> 
 
 
 def update_application_status(connection: sqlite3.Connection, application_id: int, status: Status) -> None:
-    connection.execute("UPDATE applications SET status = ? WHERE id = ?", (status, application_id))
+    connection.execute(
+        "UPDATE applications SET status = ?, has_been_submitted = MAX(has_been_submitted, ?) WHERE id = ?",
+        (status, status != Status.SAVED, application_id),
+    )
 
 
 def weekly_performance(connection: sqlite3.Connection, start: date, end: date) -> dict[str, JsonValue]:
     statuses = dict.fromkeys(Status, 0)
     for row in connection.execute(
-        "SELECT status, COUNT(*) AS count FROM applications WHERE application_date >= ? AND application_date < ? GROUP BY status",
+        """
+        SELECT status, COUNT(*) AS count FROM applications
+        WHERE has_been_submitted = 1 AND application_date >= ? AND application_date < ?
+        GROUP BY status
+        """,
         (start.isoformat(), end.isoformat()),
     ):
         statuses[row["status"]] = row["count"]
