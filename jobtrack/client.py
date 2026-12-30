@@ -1,6 +1,7 @@
 """Local HTTP client for the Streamlit frontend."""
 
 import os
+import re
 from typing import TypeVar
 from urllib.parse import urlsplit
 
@@ -13,8 +14,9 @@ from jobtrack.api.schemas import (
     ApplicationInput, ApplicationResponse, CVTextResponse, DashboardResponse, DescriptionResponse,
     ErrorResponse, ImportResponse, MatchInput, MatchResponse, ProviderResponse,
 )
-from jobtrack.api.security import API_KEY_HEADER, KEY_PATTERN
+from jobtrack.api.security import API_KEY_HEADER, KEY_PATTERN, LOCAL_HOSTS
 from jobtrack.models import Application, ApplicationDetails, Status
+from jobtrack.secrets import SecretFileError, read_secret
 
 
 T = TypeVar("T")
@@ -27,14 +29,21 @@ class BackendError(RuntimeError):
 
 
 class BackendClient:
-    def __init__(self, base_url: str, api_key: str, http_client: httpx.Client | None = None) -> None:
+    def __init__(
+        self, base_url: str, api_key: str, http_client: httpx.Client | None = None, *, internal_host: str | None = None,
+    ) -> None:
         try:
             parsed = urlsplit(base_url)
             port = parsed.port
         except ValueError:
             raise BackendError("invalid_backend_url", "Set JOBTRACK_API_URL to a valid local API address.") from None
+        allowed_hosts = LOCAL_HOSTS
+        if internal_host:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", internal_host):
+                raise BackendError("invalid_backend_url", "Set JOBTRACK_API_INTERNAL_HOST to an internal service name.")
+            allowed_hosts = LOCAL_HOSTS | {internal_host}
         if (
-            parsed.scheme not in {"http", "https"} or parsed.hostname not in {"127.0.0.1", "::1", "localhost"}
+            parsed.scheme not in {"http", "https"} or parsed.hostname not in allowed_hosts
             or parsed.username is not None or port == 0 or parsed.path not in {"", "/"}
             or any(char.isspace() or char in "\\?#" or ord(char) < 32 or ord(char) == 127 for char in base_url)
         ):
@@ -139,4 +148,11 @@ class BackendClient:
 
 
 def configured_backend() -> BackendClient:
-    return BackendClient(os.environ.get("JOBTRACK_API_URL") or "http://127.0.0.1:8000", os.environ.get("JOBTRACK_API_KEY", ""))
+    try:
+        api_key = read_secret("JOBTRACK_API_KEY")
+    except SecretFileError as exc:
+        raise BackendError("missing_api_key", str(exc)) from None
+    return BackendClient(
+        os.environ.get("JOBTRACK_API_URL") or "http://127.0.0.1:8000",
+        api_key, internal_host=os.environ.get("JOBTRACK_API_INTERNAL_HOST"),
+    )

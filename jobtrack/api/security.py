@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request, Response, Security
 from fastapi.security import APIKeyHeader
 
 from jobtrack.api.errors import AuthenticationUnavailable, InsufficientAccess, InvalidAPIKey, _error
+from jobtrack.secrets import read_secret
 
 
 API_KEY_HEADER = "X-API-Key"
@@ -31,8 +32,8 @@ class APISecurity:
     def from_environment(cls, environment: Mapping[str, str] = os.environ) -> "APISecurity":
         extra_hosts = (host.strip().lower() for host in environment.get("JOBTRACK_ALLOWED_HOSTS", "").split(","))
         return cls(
-            api_key=environment.get("JOBTRACK_API_KEY", ""),
-            automation_key=environment.get("JOBTRACK_AUTOMATION_API_KEY", ""),
+            api_key=read_secret("JOBTRACK_API_KEY", environment),
+            automation_key=read_secret("JOBTRACK_AUTOMATION_API_KEY", environment),
             allowed_hosts=LOCAL_HOSTS.union(host for host in extra_hosts if host),
         )
 

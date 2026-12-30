@@ -1,0 +1,11 @@
+**
+!requirements.txt
+!app.py
+!.streamlit/
+!.streamlit/config.toml
+!jobtrack/
+!jobtrack/**
+!demo/
+!demo/applications.json
+!demo/seed.py
+**/__pycache__/

@@ -1,0 +1,88 @@
+name: jobtrack-demo
+
+services:
+  backend:
+    image: jobtrack-demo-app:local
+    build: .
+    environment:
+      JOBTRACK_DB_PATH: /data/jobtrack.sqlite3
+      JOBTRACK_ALLOWED_HOSTS: backend
+      JOBTRACK_API_KEY_FILE: /run/secrets/api_key
+      JOBTRACK_AUTOMATION_API_KEY_FILE: /run/secrets/automation_key
+      JOBTRACK_LLM_PROVIDER: mock
+    ports:
+      - "127.0.0.1:${JOBTRACK_API_PORT:-8000}:8000"
+    secrets:
+      - api_key
+      - automation_key
+    volumes:
+      - jobtrack_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  frontend:
+    image: jobtrack-demo-app:local
+    pull_policy: never
+    command: ["python", "-m", "streamlit", "run", "app.py", "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true"]
+    environment:
+      JOBTRACK_API_URL: http://backend:8000
+      JOBTRACK_API_INTERNAL_HOST: backend
+      JOBTRACK_API_KEY_FILE: /run/secrets/api_key
+    ports:
+      - "127.0.0.1:${JOBTRACK_UI_PORT:-8501}:8501"
+    secrets:
+      - api_key
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.50.22@sha256:a5f07a6d11c071294a9b54e1401e9247b603bf554b077b14b78c13c49445f25b
+    environment:
+      N8N_HOST: localhost
+      N8N_LISTEN_ADDRESS: 0.0.0.0
+      N8N_PORT: 5678
+      N8N_EDITOR_BASE_URL: http://localhost:${JOBTRACK_N8N_PORT:-5678}/
+      WEBHOOK_URL: http://localhost:${JOBTRACK_N8N_PORT:-5678}/
+      N8N_ENCRYPTION_KEY_FILE: /run/secrets/n8n_encryption_key
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      GENERIC_TIMEZONE: UTC
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${JOBTRACK_N8N_PORT:-5678}:5678"
+    secrets:
+      - n8n_encryption_key
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz/readiness').then(r => { if (!r.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      interval: 5s
+      timeout: 4s
+      retries: 18
+      start_period: 30s
+
+volumes:
+  jobtrack_data:
+  n8n_data:
+
+secrets:
+  api_key:
+    file: ${JOBTRACK_SECRETS_DIR:-.secrets}/api_key
+  automation_key:
+    file: ${JOBTRACK_SECRETS_DIR:-.secrets}/automation_key
+  n8n_encryption_key:
+    file: ${JOBTRACK_SECRETS_DIR:-.secrets}/n8n_encryption_key

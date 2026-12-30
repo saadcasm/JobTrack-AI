@@ -1,0 +1,56 @@
+[
+  {
+    "company": "Paper Comet Labs",
+    "title": "Product Designer",
+    "location": "Remote",
+    "salary": "$105,000–$125,000",
+    "url": "https://paper-comet.example/jobs/product-designer",
+    "status": "Saved",
+    "deadline_days_from_today": 1,
+    "notes": "Review the sample design exercise."
+  },
+  {
+    "company": "Copper Kite Studio",
+    "title": "Software Engineer",
+    "location": "Remote",
+    "salary": "$110,000–$135,000",
+    "url": "https://copper-kite.example/jobs/software-engineer",
+    "status": "Applied",
+    "application_days_ago": 2,
+    "follow_up_days_from_today": 0
+  },
+  {
+    "company": "Moonlit Ledger",
+    "title": "Data Analyst",
+    "location": "Hybrid",
+    "url": "https://moonlit-ledger.example/jobs/data-analyst",
+    "status": "Interviewing",
+    "application_days_ago": 8,
+    "follow_up_days_from_today": 3,
+    "notes": "Practice explaining the synthetic dashboard."
+  },
+  {
+    "company": "Orbit Orchard",
+    "title": "QA Engineer",
+    "location": "Remote",
+    "url": "https://orbit-orchard.example/jobs/qa-engineer",
+    "status": "Offer",
+    "application_days_ago": 13
+  },
+  {
+    "company": "Tin Lantern Systems",
+    "title": "Platform Engineer",
+    "location": "Hybrid",
+    "url": "https://tin-lantern.example/jobs/platform-engineer",
+    "status": "Rejected",
+    "application_days_ago": 19
+  },
+  {
+    "company": "Cloudberry Transit",
+    "title": "Technical Writer",
+    "location": "Remote",
+    "url": "https://cloudberry-transit.example/jobs/technical-writer",
+    "status": "Withdrawn",
+    "application_days_ago": 25
+  }
+]

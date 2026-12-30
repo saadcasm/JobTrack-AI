@@ -2,7 +2,70 @@
 
 JobTrack AI 0.5 is a local job application tracker with a Streamlit frontend, a FastAPI backend, SQLite, and optional n8n workflows. The dashboard shows application statistics and automation activity. You can also manage applications and compare a PDF CV with a saved job description.
 
-## Set up and run
+## Run the local portfolio demo with Docker
+
+Use Docker with Compose v2 and Python 3.11 or newer for the one-time setup script. Start Docker Desktop or the Docker Engine, then run these commands from the project folder. Copy the example only if you do not already have an `.env` file.
+
+```bash
+test -e .env || cp .env.example .env
+python3 -m demo.prepare
+docker compose up --build -d --wait
+docker compose exec backend python -m demo.seed
+```
+
+Open the [Streamlit dashboard](http://127.0.0.1:8501), [Swagger API docs](http://127.0.0.1:8000/docs), or [n8n editor](http://localhost:5678). The dashboard starts with six fictional applications across all six statuses, including a deadline and a follow-up that the reminder workflow can pick up today. Dates are relative to the day of the first seed, and links use reserved `.example` domains. The seed uses the authenticated CSV import API. Running it again skips duplicates. Try filtering by status, editing a note, and exporting a CSV.
+
+`demo.prepare` generates four distinct values in the Git-ignored `.secrets/` directory and keeps existing keys on repeat runs. Keep the directory private and retain it across restarts. The three mounted secrets are readable by the containers' unprivileged users through their individual mounts. The fourth value is the n8n ingress key. Compose reads only port settings from the example `.env`. You can change those ports if they are occupied. Use [Swagger's Authorize dialog](http://127.0.0.1:8000/docs) with the value from `.secrets/api_key` to try protected endpoints.
+
+### Networking and n8n
+
+```mermaid
+flowchart LR
+    Browser[Local browser] -->|127.0.0.1:8501| UI[Streamlit]
+    Browser -->|127.0.0.1:8000| API[FastAPI]
+    Browser -->|localhost:5678| N8N[n8n]
+    UI -->|backend:8000 and application key| API
+    N8N -->|backend:8000 and scoped key| API
+    API --> DB[(jobtrack_data)]
+    N8N --> Workflows[(n8n_data)]
+```
+
+All three published ports bind to IPv4 loopback on the host. The Compose bridge resolves `backend` between containers. FastAPI accepts loopback Host values and the exact `backend` service name. Browser requests with an Origin header must match the API's own origin. Streamlit sends its API key server-side. Port overrides affect host URLs only. This setup uses local HTTP, the mock CV matching provider, and the mock notification sink.
+
+1. Open n8n and set up its local owner account if prompted. Use a demo address such as `owner@example.test` and a unique password. The owner setup is local and does not send an email.
+2. Import all five JSON files from `.demo-workflows/`. The preparation script copies the tracked workflows and changes their API URLs to `http://backend:8000`.
+3. Create and assign two n8n **Header Auth** credentials.
+
+   | Header | Value source | Assign to |
+   | --- | --- | --- |
+   | `X-API-Key` | `.secrets/automation_key` | HTTP Request nodes in all five workflows |
+   | `X-JobTrack-Webhook-Key` | `.secrets/webhook_key` | Webhook trigger nodes in the intake, interview, and rejection workflows |
+
+4. Run **Manual test** in the reminder and weekly report workflows, then check **Automation activity** in Streamlit. The report covers the previous Monday through Sunday. Publish the webhook workflows to use their production endpoints with the [synthetic example payloads](n8n/examples/). Publish the reminder and report workflows if you want their UTC schedules active.
+
+Webhook testing requires a request from the same machine. Workflow import, credentials, and publishing are local setup steps. The first build requires internet access to pull images and Python packages. Swagger UI also loads static assets from a CDN. None of the included workflows sends email.
+
+### Stop, back up, and reset
+
+- `docker compose stop` pauses the demo. Resume it with `docker compose up -d --wait`.
+- `docker compose down` removes the containers and project network. Named volumes retain the demo database, n8n workflows, and n8n credentials across restarts.
+- To back up both volumes, stop the demo first for a consistent SQLite snapshot. The commands below create a new timestamped backup directory. Keep the archives and a secure copy of the `.secrets/` directory private. The n8n encryption key is needed to recover its stored credentials.
+
+  ```bash
+  docker compose stop
+  umask 077
+  backup_dir="backups/$(date -u +%Y%m%dT%H%M%SZ)"
+  mkdir -p "$backup_dir"
+  docker compose run --rm --no-deps -T --entrypoint tar backend -C /data -czf - . > "$backup_dir/jobtrack-data.tgz"
+  docker compose run --rm --no-deps -T --entrypoint tar n8n -C /home/node/.n8n -czf - . > "$backup_dir/n8n-data.tgz"
+  tar -tzf "$backup_dir/jobtrack-data.tgz"
+  tar -tzf "$backup_dir/n8n-data.tgz"
+  docker compose up -d --wait
+  ```
+
+- To erase the demo, run `docker compose down --volumes` from the demo project. This deletes both demo volumes, including any applications, owner account, workflows, and credentials you added. Keep `.secrets/`, then repeat startup, seeding, and n8n setup for a fresh demo. The native installation's `data/` directory is outside this Compose project.
+
+## Set up and run without Docker
 
 Use Python 3.11 or newer. From the project folder, install dependencies and generate your local keys once. The command creates a private, Git-ignored file and refuses to overwrite an existing one.
 
@@ -233,6 +296,8 @@ External analysis requires a fresh consent checkbox for every run. When you cons
 | `jobtrack/services.py` | Tracks applications, handles CSV transfers, manages descriptions, and enforces provider consent. |
 | `jobtrack/automation/` | Executes workflow actions, records mock notifications and attempts, and renders automation activity. |
 | `n8n/` | Importable workflow JSON and example application, status, reminder, and report data. |
+| `compose.yaml`, `Dockerfile` | Loopback-only demo services, health checks, mounted credentials, and named data volumes. |
+| `demo/` | Synthetic application records, credential and workflow preparation, and an API-backed seed command. |
 | `jobtrack/dashboard.py` | Displays KPI cards, the status distribution, and the weekly application chart. |
 | `jobtrack/models.py` | Defines typed application records, statuses, and shared input validation. |
 | `jobtrack/repository.py` | Reads and writes records, runs searches and statistics queries, and applies duplicate checks during writes. |
@@ -248,6 +313,23 @@ External analysis requires a fresh consent checkbox for every run. When you cons
 ## Run tests
 
 With the virtual environment activated, run `python -m pytest` from the project folder.
+
+### Docker demo verification
+
+Verified on macOS with Apple Silicon, Docker Engine 28.1.1, and Compose 2.36.0. The clean test project used separate volumes, test credentials, and alternate loopback ports. Nothing was written to the native application's database.
+
+| Check | Result |
+| --- | --- |
+| Build and startup | All three containers reached healthy status. The dashboard server, Swagger route, and n8n editor responded. |
+| API access | Unauthenticated requests, a foreign Host and Origin, and use of the automation key on a tracker route were rejected. Authenticated filtering worked and CV matching was configured for the mock provider. |
+| Demo seed | Added six applications, then skipped all six when rerun. |
+| Real n8n | Imported all five workflows. Verified authenticated intake and duplicate replay, interview and rejection updates, and manual executions of reminders and the weekly report. Notification delivery was mocked. |
+| Dashboard | Streamlit's app test ran inside the frontend container against the live API and showed seven applications and six successful activity rows after the workflow checks. |
+| Persistence and backup | Both documented volume archives contained their SQLite database. After container recreation, applications and activity remained and the published n8n webhook still authenticated and replayed the existing execution. |
+| Reset | Removing the test volumes recreated an empty tracker and n8n instance. Seeding added six fresh applications. |
+| Python tests | All 233 passed. |
+
+The Docker check exercised manual triggers for the scheduled workflows. It did not wait for the cron schedules, restore the archives, or test a Linux, Windows, or Intel host.
 
 ### v0.5 review verification
 

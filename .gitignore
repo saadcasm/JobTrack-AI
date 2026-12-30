@@ -8,6 +8,10 @@ htmlcov/
 .DS_Store
 .env
 .env.*
+!.env.example
+.secrets/
+.demo-workflows/
+backups/
 .streamlit/secrets.toml
 data/
 *.sqlite3
