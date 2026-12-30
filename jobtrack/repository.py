@@ -1,16 +1,29 @@
 """SQLite persistence and queries for job applications."""
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from datetime import date
+from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
+from jobtrack.duplicates import ApplicationIdentity, DuplicateIndex
+from jobtrack.migrations import migrate
 from jobtrack.models import Application, ApplicationDetails, Status
 
 
 class ApplicationNotFound(LookupError):
     """An application no longer exists."""
+
+
+class DuplicateApplication(ValueError):
+    """Another application already tracks the same listing or role."""
+
+
+@dataclass(frozen=True)
+class ImportResult:
+    added: int
+    skipped_duplicates: int
 
 
 class ApplicationRepository:
@@ -31,47 +44,55 @@ class ApplicationRepository:
     def initialize(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS applications (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    company TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    location TEXT NOT NULL,
-                    salary TEXT NOT NULL,
-                    url TEXT NOT NULL,
-                    application_date TEXT,
-                    status TEXT NOT NULL
-                )
-                """
-            )
+            migrate(connection)
 
     def add(self, details: ApplicationDetails) -> int:
-        values = _values(details.validated())
+        details = details.validated()
         with self._connect() as connection:
-            cursor = connection.execute(
-                """
-                INSERT INTO applications (company, title, location, salary, url, application_date, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                values,
-            )
-            assert cursor.lastrowid is not None
-            return cursor.lastrowid
+            connection.execute("BEGIN IMMEDIATE")
+            if _duplicate_index(connection).contains(_identity(details)):
+                raise DuplicateApplication("You already track an application for this listing or role.")
+            return _insert(connection, details)
 
     def update(self, application_id: int, details: ApplicationDetails) -> None:
-        values = _values(details.validated())
+        details = details.validated()
         with self._connect() as connection:
-            cursor = connection.execute(
+            connection.execute("BEGIN IMMEDIATE")
+            previous = connection.execute(
+                "SELECT company, title, location, url FROM applications WHERE id = ?", (application_id,)
+            ).fetchone()
+            if previous is None:
+                raise ApplicationNotFound(application_id)
+
+            identity = _identity(details)
+            if identity != _row_identity(previous) and _duplicate_index(connection, application_id).contains(identity):
+                raise DuplicateApplication("Another application already tracks this listing or role.")
+
+            connection.execute(
                 """
                 UPDATE applications
-                SET company = ?, title = ?, location = ?, salary = ?, url = ?, application_date = ?, status = ?
+                SET company = ?, title = ?, location = ?, salary = ?, url = ?, application_date = ?, status = ?,
+                    deadline = ?, notes = ?, follow_up_date = ?
                 WHERE id = ?
                 """,
-                (*values, application_id),
+                (*_values(details), application_id),
             )
-            if cursor.rowcount == 0:
-                raise ApplicationNotFound(application_id)
+
+    def import_applications(self, records: Iterable[ApplicationDetails]) -> ImportResult:
+        added = skipped = 0
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            index = _duplicate_index(connection)
+            for record in records:
+                details = record.validated()
+                identity = _identity(details)
+                if index.contains(identity):
+                    skipped += 1
+                    continue
+                _insert(connection, details)
+                index.add(identity)
+                added += 1
+        return ImportResult(added, skipped)
 
     def delete(self, application_id: int) -> None:
         with self._connect() as connection:
@@ -103,6 +124,54 @@ class ApplicationRepository:
                 counts[Status(row["status"])] = row["count"]
         return counts
 
+    def weekly_counts(self, as_of: date) -> dict[date, int]:
+        """Count dated applications in the eight Monday-start weeks ending at as_of."""
+        current_week = as_of - timedelta(days=as_of.weekday())
+        counts = dict.fromkeys((current_week - timedelta(weeks=offset) for offset in range(7, -1, -1)), 0)
+        with self._connect() as connection:
+            daily_counts = connection.execute(
+                """
+                SELECT application_date, COUNT(*) AS count
+                FROM applications
+                WHERE application_date BETWEEN ? AND ?
+                GROUP BY application_date
+                """,
+                (next(iter(counts)).isoformat(), as_of.isoformat()),
+            )
+            for row in daily_counts:
+                applied_on = date.fromisoformat(row["application_date"])
+                counts[applied_on - timedelta(days=applied_on.weekday())] += row["count"]
+        return counts
+
+
+def _insert(connection: sqlite3.Connection, details: ApplicationDetails) -> int:
+    cursor = connection.execute(
+        """
+        INSERT INTO applications (
+            company, title, location, salary, url, application_date, status, deadline, notes, follow_up_date
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        _values(details),
+    )
+    assert cursor.lastrowid is not None
+    return cursor.lastrowid
+
+
+def _identity(details: ApplicationDetails) -> ApplicationIdentity:
+    return ApplicationIdentity.from_fields(details.company, details.title, details.location, details.url)
+
+
+def _row_identity(row: sqlite3.Row) -> ApplicationIdentity:
+    return ApplicationIdentity.from_fields(row["company"], row["title"], row["location"], row["url"])
+
+
+def _duplicate_index(connection: sqlite3.Connection, excluded_id: int | None = None) -> DuplicateIndex:
+    index = DuplicateIndex()
+    for row in connection.execute("SELECT id, company, title, location, url FROM applications"):
+        if row["id"] != excluded_id:
+            index.add(_row_identity(row))
+    return index
+
 
 def _values(details: ApplicationDetails) -> tuple[str | None, ...]:
     return (
@@ -113,6 +182,9 @@ def _values(details: ApplicationDetails) -> tuple[str | None, ...]:
         details.url,
         details.application_date.isoformat() if details.application_date else None,
         details.status.value,
+        details.deadline.isoformat() if details.deadline else None,
+        details.notes,
+        details.follow_up_date.isoformat() if details.follow_up_date else None,
     )
 
 
@@ -127,5 +199,8 @@ def _application(row: sqlite3.Row) -> Application:
             url=row["url"],
             application_date=date.fromisoformat(row["application_date"]) if row["application_date"] else None,
             status=Status(row["status"]),
+            deadline=date.fromisoformat(row["deadline"]) if row["deadline"] else None,
+            notes=row["notes"],
+            follow_up_date=date.fromisoformat(row["follow_up_date"]) if row["follow_up_date"] else None,
         ),
     )

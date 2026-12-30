@@ -28,6 +28,9 @@ class ApplicationDetails:
     url: str
     application_date: date | None
     status: Status
+    deadline: date | None = None
+    notes: str = ""
+    follow_up_date: date | None = None
 
     def validated(self) -> "ApplicationDetails":
         details = replace(
@@ -44,6 +47,10 @@ class ApplicationDetails:
             raise ValidationError("Choose a valid application status.")
         if details.application_date is not None and type(details.application_date) is not date:
             raise ValidationError("Enter a valid application date.")
+        if details.deadline is not None and type(details.deadline) is not date:
+            raise ValidationError("Enter a valid deadline.")
+        if details.follow_up_date is not None and type(details.follow_up_date) is not date:
+            raise ValidationError("Enter a valid follow-up date.")
         if details.url:
             _validate_url(details.url)
         return details

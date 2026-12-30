@@ -1,13 +1,19 @@
 [theme]
 base = "light"
-primaryColor = "#1D4ED8"
-backgroundColor = "#FAFBFF"
-secondaryBackgroundColor = "#EDF2FA"
-textColor = "#16243A"
+primaryColor = "#4F46E5"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F1F4FA"
+textColor = "#18243A"
+borderColor = "#DFE5F0"
+showWidgetBorder = true
+baseRadius = "0.65rem"
 font = "sans serif"
 
 [browser]
 gatherUsageStats = false
+
+[client]
+disableDataExport = true
 
 [server]
 address = "127.0.0.1"

@@ -9,27 +9,15 @@ from typing import Literal
 
 import streamlit as st
 
+from jobtrack.csv_io import CSVImportError, export_csv, parse_csv
+from jobtrack.dashboard import show_dashboard
+from jobtrack.migrations import UnsupportedSchema
 from jobtrack.models import Application, ApplicationDetails, Status, ValidationError
-from jobtrack.repository import ApplicationNotFound, ApplicationRepository
+from jobtrack.repository import ApplicationNotFound, ApplicationRepository, DuplicateApplication
 
 
 LOGGER = logging.getLogger(__name__)
 DEFAULT_DATABASE = Path(__file__).resolve().parent / "data" / "jobtrack.sqlite3"
-
-
-def show_dashboard(counts: dict[Status, int]) -> None:
-    st.header("Overview")
-    total, active, offers, closed = st.columns(4)
-    total.metric("Total tracked", sum(counts.values()), border=True)
-    active.metric(
-        "In progress", counts[Status.APPLIED] + counts[Status.INTERVIEWING],
-        help="Applied and interviewing", border=True,
-    )
-    offers.metric("Offers", counts[Status.OFFER], border=True)
-    closed.metric(
-        "Closed", counts[Status.REJECTED] + counts[Status.WITHDRAWN],
-        help="Rejected and withdrawn", border=True,
-    )
 
 
 def application_form(
@@ -42,18 +30,29 @@ def application_form(
         title = right.text_input("Job title", value=details.title)
         location = left.text_input("Location", value=details.location)
         salary = right.text_input("Salary", value=details.salary, placeholder="e.g. $90,000–$110,000")
-        application_date = left.date_input(
+        statuses = list(Status)
+        status = left.selectbox("Status", statuses, index=statuses.index(details.status))
+        date_column, deadline_column, follow_up_column = st.columns(3)
+        application_date = date_column.date_input(
             "Application date", value=details.application_date, min_value=date.min, max_value=date.max,
         )
-        statuses = list(Status)
-        status = right.selectbox("Status", statuses, index=statuses.index(details.status))
+        deadline = deadline_column.date_input(
+            "Deadline", value=details.deadline, min_value=date.min, max_value=date.max,
+        )
+        follow_up = follow_up_column.date_input(
+            "Follow-up date", value=details.follow_up_date, min_value=date.min, max_value=date.max,
+        )
         url = st.text_input("Application URL", value=details.url, placeholder="https://")
+        notes = st.text_area("Personal notes", value=details.notes, placeholder="Contacts, next steps, or interview notes")
         st.caption("Company and job title are required.")
         submitted = st.form_submit_button(submit_label, type="primary")
 
     if not submitted:
         return None
-    return ApplicationDetails(company, title, location, salary, url, application_date, status)
+    return ApplicationDetails(
+        company, title, location, salary, url, application_date, status,
+        deadline=deadline, notes=notes, follow_up_date=follow_up,
+    )
 
 
 def show_table(applications: list[Application]) -> None:
@@ -64,7 +63,9 @@ def show_table(applications: list[Application]) -> None:
             "Status": details.status.value,
             "Location": details.location,
             "Salary": details.salary,
-            "Application date": details.application_date.isoformat() if details.application_date else "",
+            "Application date": details.application_date,
+            "Deadline": details.deadline,
+            "Follow-up date": details.follow_up_date,
             "Application URL": details.url or None,
         }
         for details in (application.details for application in applications)
@@ -73,7 +74,12 @@ def show_table(applications: list[Application]) -> None:
         rows,
         hide_index=True,
         width="stretch",
-        column_config={"Application URL": st.column_config.LinkColumn(display_text="Open listing")},
+        column_config={
+            "Application date": st.column_config.DateColumn(format="MMM D, YYYY"),
+            "Deadline": st.column_config.DateColumn(format="MMM D, YYYY"),
+            "Follow-up date": st.column_config.DateColumn(format="MMM D, YYYY"),
+            "Application URL": st.column_config.LinkColumn(display_text="Open listing"),
+        },
     )
 
 
@@ -97,6 +103,8 @@ def show_editor(repository: ApplicationRepository, applications: list[Applicatio
             repository.update(application.id, details)
         except ValidationError as exc:
             st.error(str(exc))
+        except DuplicateApplication as exc:
+            st.warning(str(exc))
         except ApplicationNotFound:
             refresh_with_message("This application has already been deleted.", "warning")
         except sqlite3.Error:
@@ -130,32 +138,37 @@ def refresh_with_message(message: str, level: Literal["success", "warning"] = "s
     st.rerun()
 
 
-def main() -> None:
-    st.set_page_config(page_title="JobTrack AI", page_icon="📋", layout="wide")
-    st.title("JobTrack AI")
-    st.caption("Track your job search from saved roles to offers.")
-
-    notice = st.session_state.pop("notice", None)
-    if notice:
-        level, message = notice
-        if level == "success":
-            st.success(message)
+def show_csv_tools(repository: ApplicationRepository) -> None:
+    with st.expander("Import and export CSV", icon=":material/swap_vert:"):
+        st.caption("Import UTF-8 CSV files with company and title columns, or download all tracked applications.")
+        st.download_button(
+            "Export all applications", data=lambda: export_csv(item.details for item in repository.list()),
+            file_name="jobtrack-applications.csv", mime="text/csv", on_click="ignore", icon=":material/download:",
+        )
+        upload_version = st.session_state.get("csv_upload_version", 0)
+        upload = st.file_uploader("Upload applications CSV", type="csv", key=f"csv_upload_{upload_version}")
+        if not st.button("Import applications", disabled=upload is None) or upload is None:
+            return
+        try:
+            records = parse_csv(upload.getvalue())
+            if not records:
+                st.info("This CSV has no application rows.")
+                return
+            result = repository.import_applications(records)
+        except CSVImportError as exc:
+            st.error(str(exc))
+        except sqlite3.Error:
+            LOGGER.exception("Could not import applications")
+            st.error("Could not import applications. Try again.")
         else:
-            st.warning(message)
+            st.session_state["csv_upload_version"] = upload_version + 1
+            applications = "application" if result.added == 1 else "applications"
+            duplicates = "duplicate" if result.skipped_duplicates == 1 else "duplicates"
+            refresh_with_message(f"Imported {result.added} {applications}. Skipped {result.skipped_duplicates} {duplicates}.")
 
-    database_path = Path(os.environ.get("JOBTRACK_DB_PATH") or DEFAULT_DATABASE).expanduser()
-    repository = ApplicationRepository(database_path)
-    try:
-        repository.initialize()
-        counts = repository.status_counts()
-    except (OSError, sqlite3.Error):
-        LOGGER.exception("Could not open the application database")
-        st.error("Could not open the database. Check that the database folder is writable and try again.")
-        return
 
-    show_dashboard(counts)
-    st.header("Applications")
-    with st.expander("Add application"):
+def show_applications(repository: ApplicationRepository) -> None:
+    with st.expander("Add application", icon=":material/add_circle:"):
         blank = ApplicationDetails("", "", "", "", "", None, Status.APPLIED)
         details = application_form("add", "Add application", blank)
         if details is not None:
@@ -163,12 +176,15 @@ def main() -> None:
                 repository.add(details)
             except ValidationError as exc:
                 st.error(str(exc))
+            except DuplicateApplication as exc:
+                st.warning(str(exc))
             except sqlite3.Error:
                 LOGGER.exception("Could not add application")
                 st.error("Could not add the application. Try again.")
             else:
                 refresh_with_message("Application added.")
 
+    show_csv_tools(repository)
     search_column, status_column = st.columns([3, 1])
     query = search_column.text_input("Search applications", placeholder="Company, job title, or location")
     status = status_column.selectbox(
@@ -188,6 +204,40 @@ def main() -> None:
         st.info("No applications match your search and status filter.")
     else:
         st.info("No applications yet. Add a role to start tracking it.")
+
+
+def main() -> None:
+    st.set_page_config(page_title="JobTrack AI", page_icon="📋", layout="wide")
+    st.title("JobTrack AI")
+    st.caption("Track your job search from saved roles to offers.")
+
+    notice = st.session_state.pop("notice", None)
+    if notice:
+        level, message = notice
+        if level == "success":
+            st.success(message)
+        else:
+            st.warning(message)
+
+    database_path = Path(os.environ.get("JOBTRACK_DB_PATH") or DEFAULT_DATABASE).expanduser()
+    repository = ApplicationRepository(database_path)
+    try:
+        repository.initialize()
+        counts = repository.status_counts()
+        weekly = repository.weekly_counts(date.today())
+    except UnsupportedSchema:
+        st.error("This database requires a newer release of JobTrack AI.")
+        return
+    except (OSError, sqlite3.Error):
+        LOGGER.exception("Could not open the application database")
+        st.error("Could not open the database. Check that the database folder is writable and try again.")
+        return
+
+    dashboard, applications = st.tabs(["Dashboard", "Applications"], key="workspace_tab")
+    with dashboard:
+        show_dashboard(counts, weekly)
+    with applications:
+        show_applications(repository)
 
 
 if __name__ == "__main__":
