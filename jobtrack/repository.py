@@ -50,6 +50,18 @@ class ApplicationRepository:
         with self._connect() as connection:
             migrate(connection)
 
+    def check_database(self) -> None:
+        with self._connect() as connection:
+            connection.execute("SELECT id FROM applications LIMIT 1").fetchone()
+            connection.execute("SELECT id FROM job_descriptions LIMIT 1").fetchone()
+
+    def get(self, application_id: int) -> Application:
+        with self._connect() as connection:
+            row = connection.execute("SELECT * FROM applications WHERE id = ?", (application_id,)).fetchone()
+        if row is None:
+            raise ApplicationNotFound(application_id)
+        return _application(row)
+
     def save_job_description(self, text: str, description_id: int | None = None) -> int:
         text = validate_job_description(text)
         with self._connect() as connection:
@@ -139,30 +151,43 @@ class ApplicationRepository:
             return [_application(row) for row in connection.execute(sql, params)]
 
     def status_counts(self) -> dict[Status, int]:
-        counts = dict.fromkeys(Status, 0)
         with self._connect() as connection:
-            for row in connection.execute("SELECT status, COUNT(*) AS count FROM applications GROUP BY status"):
-                counts[Status(row["status"])] = row["count"]
-        return counts
+            return _status_counts(connection)
 
     def weekly_counts(self, as_of: date) -> dict[date, int]:
         """Count dated applications in the eight Monday-start weeks ending at as_of."""
-        current_week = as_of - timedelta(days=as_of.weekday())
-        counts = dict.fromkeys((current_week - timedelta(weeks=offset) for offset in range(7, -1, -1)), 0)
         with self._connect() as connection:
-            daily_counts = connection.execute(
-                """
-                SELECT application_date, COUNT(*) AS count
-                FROM applications
-                WHERE application_date BETWEEN ? AND ?
-                GROUP BY application_date
-                """,
-                (next(iter(counts)).isoformat(), as_of.isoformat()),
-            )
-            for row in daily_counts:
-                applied_on = date.fromisoformat(row["application_date"])
-                counts[applied_on - timedelta(days=applied_on.weekday())] += row["count"]
-        return counts
+            return _weekly_counts(connection, as_of)
+
+    def dashboard_counts(self, as_of: date) -> tuple[dict[Status, int], dict[date, int]]:
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            return _status_counts(connection), _weekly_counts(connection, as_of)
+
+
+def _status_counts(connection: sqlite3.Connection) -> dict[Status, int]:
+    counts = dict.fromkeys(Status, 0)
+    for row in connection.execute("SELECT status, COUNT(*) AS count FROM applications GROUP BY status"):
+        counts[Status(row["status"])] = row["count"]
+    return counts
+
+
+def _weekly_counts(connection: sqlite3.Connection, as_of: date) -> dict[date, int]:
+    current_week = as_of - timedelta(days=as_of.weekday())
+    counts = dict.fromkeys((current_week - timedelta(weeks=offset) for offset in range(7, -1, -1)), 0)
+    daily_counts = connection.execute(
+        """
+        SELECT application_date, COUNT(*) AS count
+        FROM applications
+        WHERE application_date BETWEEN ? AND ?
+        GROUP BY application_date
+        """,
+        (next(iter(counts)).isoformat(), as_of.isoformat()),
+    )
+    for row in daily_counts:
+        applied_on = date.fromisoformat(row["application_date"])
+        counts[applied_on - timedelta(days=applied_on.weekday())] += row["count"]
+    return counts
 
 
 def _insert(connection: sqlite3.Connection, details: ApplicationDetails) -> int:

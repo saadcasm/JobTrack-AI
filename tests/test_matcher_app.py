@@ -1,7 +1,8 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import pymupdf
-import pytest
+from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import Button
 
@@ -25,10 +26,9 @@ def _cv_pdf(text: str = "Built Python services with SQL.") -> bytes:
         return pdf.tobytes()
 
 
-def test_save_upload_match_and_reset_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_save_upload_match_and_reset_results(tmp_path: Path, bind_backend: Callable[..., TestClient]) -> None:
     db_path = tmp_path / "app.sqlite3"
-    monkeypatch.setenv("JOBTRACK_DB_PATH", str(db_path))
-    monkeypatch.setenv("JOBTRACK_LLM_PROVIDER", "mock")
+    bind_backend(db_path)
     app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
     _button(app, "Save job description").click().run()
     assert any("Paste a job description" in error.value for error in app.error)
@@ -60,9 +60,8 @@ def test_save_upload_match_and_reset_results(tmp_path: Path, monkeypatch: pytest
     assert repository.list_job_descriptions() == [description]
 
 
-def test_external_consent_is_required_again_for_each_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_external_consent_is_required_again_for_each_analysis(tmp_path: Path, bind_backend: Callable[..., TestClient]) -> None:
     db_path = tmp_path / "app.sqlite3"
-    monkeypatch.setenv("JOBTRACK_DB_PATH", str(db_path))
     repository = ApplicationRepository(db_path)
     repository.initialize()
     description_id = repository.save_job_description(DESCRIPTION)
@@ -76,7 +75,7 @@ def test_external_consent_is_required_again_for_each_analysis(tmp_path: Path, mo
             requests.append((pages, job_description))
             return MockProvider().assess(pages, job_description)
 
-    monkeypatch.setattr("jobtrack.matching.view.configured_provider", ExternalMock)
+    bind_backend(db_path, ExternalMock)
     app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
     app.selectbox(key="match_description").set_value(description_id).run()
     app.file_uploader(key="matcher_cv").upload("sample.pdf", _cv_pdf(), "application/pdf").run()

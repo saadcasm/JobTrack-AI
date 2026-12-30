@@ -5,8 +5,11 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from jobtrack.api.main import create_app
 from jobtrack.migrations import MIGRATIONS, SCHEMA_VERSION, UnsupportedSchema
+from jobtrack.matching.providers import MockProvider
 from jobtrack.models import MAX_JOB_DESCRIPTION_CHARS, Application, ApplicationDetails, JobDescription, Status, ValidationError
 from jobtrack.repository import ApplicationRepository, JobDescriptionNotFound
 
@@ -101,3 +104,18 @@ def test_v03_migration_preserves_v02_data_and_saves_descriptions(mvp_database: P
     with pytest.raises(JobDescriptionNotFound):
         reopened.save_job_description("Required: Python", description_id + 1)
     assert reopened.list_job_descriptions() == [JobDescription(description_id, "Required: Python")]
+
+
+def test_api_health_upgrades_the_existing_database_before_serving_records(mvp_database: Path) -> None:
+    with TestClient(create_app(mvp_database, MockProvider)) as api:
+        assert api.get("/health").status_code == 200
+        items = api.get("/api/v1/applications").json()
+        assert [item["id"] for item in items] == [17, 29]
+        assert items[0]["details"]["company"] == "Acme"
+        assert items[0]["details"]["salary"] == "USD 100,000"
+        assert items[1]["details"]["status"] == "Saved"
+        assert api.get("/api/v1/job-descriptions").json() == []
+        assert api.get("/health").status_code == 200
+    with closing(sqlite3.connect(mvp_database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

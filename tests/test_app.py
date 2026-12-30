@@ -1,7 +1,8 @@
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-import pytest
+from fastapi.testclient import TestClient
 from pyarrow import ipc
 from streamlit.testing.v1 import AppTest
 from streamlit.testing.v1.element_tree import Button, Selectbox, TextInput
@@ -25,9 +26,9 @@ def selectbox(app: AppTest, label: str, index: int = 0) -> Selectbox:
     return [widget for widget in app.selectbox if widget.label == label][index]
 
 
-def test_application_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_application_workflow(tmp_path: Path, bind_backend: Callable[..., TestClient]) -> None:
     database = tmp_path / "jobtrack.sqlite3"
-    monkeypatch.setenv("JOBTRACK_DB_PATH", str(database))
+    bind_backend(database)
     app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
     assert not app.exception
     assert app.metric[0].value == "0"
@@ -91,16 +92,16 @@ def test_application_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert ApplicationRepository(database).list() == []
 
 
-def test_unavailable_database_shows_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JOBTRACK_DB_PATH", str(tmp_path))
+def test_unavailable_database_shows_error(tmp_path: Path, bind_backend: Callable[..., TestClient]) -> None:
+    bind_backend(tmp_path)
     app = AppTest.from_file(str(APP_PATH)).run()
     assert not app.exception
     assert "Could not open the database" in app.error[0].value
 
 
-def test_import_updates_charts_and_invalid_upload_keeps_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_import_updates_charts_and_invalid_upload_keeps_data(tmp_path: Path, bind_backend: Callable[..., TestClient]) -> None:
     database = tmp_path / "jobtrack.sqlite3"
-    monkeypatch.setenv("JOBTRACK_DB_PATH", str(database))
+    bind_backend(database)
     app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
     assert app.download_button[0].proto.label == "Export all applications"
     today = date.today().isoformat()

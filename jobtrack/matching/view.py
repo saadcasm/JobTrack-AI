@@ -1,20 +1,18 @@
 """Streamlit workspace for saved descriptions, CV previews, and matching."""
 
-import sqlite3
 from hashlib import sha256
 
 import streamlit as st
 
-from jobtrack.matching.pdf import MAX_PDF_MB, CVReadError, extract_cv
-from jobtrack.matching.providers import ProviderError, configured_provider
-from jobtrack.matching.schemas import MatchResult, SkillFinding, SkillStatus
-from jobtrack.matching.service import SCORING_VERSION, ConsentRequired, match_cv
-from jobtrack.models import MAX_JOB_DESCRIPTION_CHARS, JobDescription, ValidationError
-from jobtrack.repository import ApplicationRepository, JobDescriptionNotFound
+from jobtrack.api.schemas import DescriptionResponse, FindingResponse, MatchResponse
+from jobtrack.client import BackendClient, BackendError
+from jobtrack.matching.pdf import MAX_PDF_MB
+from jobtrack.matching.schemas import SkillStatus
+from jobtrack.models import MAX_JOB_DESCRIPTION_CHARS
 
 
-def _edit_description(repository: ApplicationRepository) -> JobDescription | None:
-    descriptions = {item.id: item for item in repository.list_job_descriptions()}
+def _edit_description(backend: BackendClient) -> DescriptionResponse | None:
+    descriptions = {item.id: item for item in backend.list_descriptions()}
     labels: dict[int | None, str] = {
         item.id: f"{item.text.splitlines()[0][:72]} (#{item.id})" for item in descriptions.values()
     }
@@ -32,12 +30,11 @@ def _edit_description(repository: ApplicationRepository) -> JobDescription | Non
         )
         save = st.form_submit_button("Save job description")
     if save:
-        try:
-            saved_id = repository.save_job_description(draft, selected_id)
-        except ValidationError as exc:
-            st.error(str(exc))
+        if not draft.strip():
+            st.error("Paste a job description before saving.")
         else:
-            st.session_state["match_select_next"] = saved_id
+            saved = backend.save_description(draft, selected_id)
+            st.session_state["match_select_next"] = saved.id
             st.session_state["match_description_saved"] = True
             st.rerun()
     if st.session_state.pop("match_description_saved", False):
@@ -45,18 +42,15 @@ def _edit_description(repository: ApplicationRepository) -> JobDescription | Non
     return description
 
 
-def show_matcher(repository: ApplicationRepository) -> None:
+def show_matcher(backend: BackendClient) -> None:
     description_column, cv_column = st.columns(2)
     with description_column.container(border=True):
         st.subheader("Job description")
         st.caption("Save a description locally before analyzing it.")
         try:
-            description = _edit_description(repository)
-        except JobDescriptionNotFound:
-            st.error("This job description is no longer available. Select another one or save a new one.")
-            return
-        except sqlite3.Error:
-            st.error("Could not load or save job descriptions. Check the database and try again.")
+            description = _edit_description(backend)
+        except BackendError as exc:
+            st.error(str(exc))
             return
 
     with cv_column.container(border=True):
@@ -64,17 +58,25 @@ def show_matcher(repository: ApplicationRepository) -> None:
         st.caption("Upload a PDF with selectable text. JobTrack keeps the CV and results in this session.")
         upload = st.file_uploader("Upload CV PDF", type="pdf", max_upload_size=MAX_PDF_MB, key="matcher_cv")
         if upload is None:
+            st.session_state.pop("cv_preview", None)
             _clear_result()
             return
         content = upload.getvalue()
-        try:
-            pages = extract_cv(content)
-        except CVReadError as exc:
+        preview_key = (backend.base_url, sha256(content).hexdigest())
+        preview = st.session_state.get("cv_preview")
+        if preview is None or preview[0] != preview_key:
+            st.session_state.pop("cv_preview", None)
             _clear_result()
-            st.error(str(exc))
-            return
+            try:
+                cv = backend.extract_cv(content)
+            except BackendError as exc:
+                st.error(str(exc))
+                return
+            st.session_state["cv_preview"] = (preview_key, cv)
+        else:
+            cv = preview[1]
         with st.expander("Preview extracted CV text"):
-            for page in pages:
+            for page in cv.pages:
                 st.caption(f"Page {page.number}")
                 st.text(page.text)
 
@@ -83,15 +85,15 @@ def show_matcher(repository: ApplicationRepository) -> None:
         st.info("Save or select a job description to compare with this CV.")
         return
     try:
-        provider = configured_provider()
-    except ProviderError as exc:
+        provider = backend.provider()
+    except BackendError as exc:
         _clear_result()
         st.error(str(exc))
         return
 
     destination = provider.external_destination
     fingerprint = (
-        SCORING_VERSION, sha256(content).hexdigest(), sha256(description.text.encode()).hexdigest(),
+        provider.scoring_version, preview_key, sha256(description.text.encode()).hexdigest(),
         provider.label, destination,
     )
     if st.session_state.get("match_input") != fingerprint:
@@ -111,8 +113,10 @@ def show_matcher(repository: ApplicationRepository) -> None:
         _clear_result()
         try:
             with st.spinner("Checking requirements and CV evidence…"):
-                result = match_cv(provider, pages, description.text, external_consent=consent)
-        except (ConsentRequired, ProviderError, ValidationError) as exc:
+                result = backend.match_cv(
+                    cv, description.text, external_consent=consent, provider_destination=destination,
+                )
+        except BackendError as exc:
             st.session_state["match_error"] = str(exc)
         else:
             st.session_state["match_result"] = result
@@ -134,7 +138,7 @@ def _advance_form() -> None:
     st.session_state["match_form_revision"] = st.session_state.get("match_form_revision", 0) + 1
 
 
-def _show_result(result: MatchResult) -> None:
+def _show_result(result: MatchResponse) -> None:
     if result.score is None:
         st.info("No specific requirements were identified. Try a description that includes qualifications.")
         return
@@ -152,7 +156,7 @@ def _show_result(result: MatchResult) -> None:
     for pair in ((SkillStatus.DEMONSTRATED, SkillStatus.PARTIAL), (SkillStatus.MISSING, SkillStatus.UNCERTAIN)):
         for column, status in zip(st.columns(2), pair):
             with column.container(border=True):
-                findings = result.for_status(status)
+                findings = [item for item in result.findings if item.status == status]
                 st.subheader(f"{status.value.capitalize()} ({len(findings)})")
                 if not findings:
                     st.caption("No requirements in this category.")
@@ -160,23 +164,23 @@ def _show_result(result: MatchResult) -> None:
                     _show_finding(finding)
 
     st.subheader("Recommended improvements")
-    for finding in result.for_status(SkillStatus.DEMONSTRATED)[:2]:
+    demonstrated = [item for item in result.findings if item.status == SkillStatus.DEMONSTRATED]
+    for finding in demonstrated[:2]:
         if evidence := finding.evidence:
-            st.text(f"Bring your existing {finding.requirement.skill} evidence from page {evidence.page} closer to the top of your CV.")
+            st.text(f"Bring your existing {finding.skill} evidence from page {evidence.page} closer to the top of your CV.")
     gaps = sorted(
         (finding for finding in result.findings if finding.status != SkillStatus.DEMONSTRATED),
-        key=lambda finding: finding.requirement.priority != "required",
+        key=lambda finding: finding.priority != "required",
     )
     for item in gaps[:3]:
-        st.text(f"For {item.requirement.skill}, add a specific example if you have one. Otherwise, make it a learning goal.")
+        st.text(f"For {item.skill}, add a specific example if you have one. Otherwise, make it a learning goal.")
 
 
-def _show_finding(finding: SkillFinding) -> None:
-    requirement = finding.requirement
-    st.text(f"{requirement.skill} · {requirement.priority.capitalize()}")
+def _show_finding(finding: FindingResponse) -> None:
+    st.text(f"{finding.skill} · {finding.priority.capitalize()}")
     st.caption(finding.explanation)
     st.caption("Job description evidence")
-    st.text(requirement.job_quote)
+    st.text(finding.job_quote)
     if evidence := finding.evidence:
         st.caption(f"CV context · page {evidence.page}")
         st.text(evidence.quote)

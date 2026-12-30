@@ -11,7 +11,7 @@ from jobtrack.models import validate_job_description
 
 WEIGHTS = {"required": 2, "preferred": 1}
 CREDIT = {SkillStatus.DEMONSTRATED: 1, SkillStatus.PARTIAL: 0.5, SkillStatus.MISSING: 0, SkillStatus.UNCERTAIN: 0}
-SCORING_VERSION = 2
+SCORING_VERSION = 3
 
 
 class ConsentRequired(ValueError):

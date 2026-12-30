@@ -1,6 +1,6 @@
 # JobTrack AI
 
-JobTrack AI 0.3 is a local job application tracker built with Streamlit and SQLite. Use the dashboard to see your pipeline and weekly activity, the applications workspace to manage roles, and **CV match** to compare a PDF CV with a saved job description.
+JobTrack AI 0.4 is a local job application tracker with a Streamlit frontend, a FastAPI backend, and SQLite. Use the dashboard to see your pipeline and weekly activity, the applications workspace to manage roles, and **CV match** to compare a PDF CV with a saved job description.
 
 ## Set up and run
 
@@ -10,16 +10,59 @@ Use Python 3.11 or newer. From the project folder, run the following commands on
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+python -m uvicorn jobtrack.api.main:app --host 127.0.0.1 --port 8000
+```
+
+In a second terminal, activate the same environment and start Streamlit.
+
+```bash
+source .venv/bin/activate
 python -m streamlit run app.py
 ```
 
-On Windows PowerShell, create the environment with `py -3 -m venv .venv` and activate it with `.\.venv\Scripts\Activate.ps1`. Then run the same install and launch commands.
+On Windows PowerShell, create the environment with `py -3 -m venv .venv` and activate it in both terminals with `.\.venv\Scripts\Activate.ps1`. Use the same install and launch commands.
 
-Open [JobTrack AI](http://127.0.0.1:8501) in your browser. The app creates `data/jobtrack.sqlite3` on first launch. To use a different file, set `JOBTRACK_DB_PATH` before starting Streamlit.
+Open the [Streamlit dashboard](http://127.0.0.1:8501), [Swagger API docs](http://127.0.0.1:8000/docs), or [backend health check](http://127.0.0.1:8000/health). The backend creates `data/jobtrack.sqlite3` on the first API request. Set `JOBTRACK_DB_PATH` in the backend terminal to use a different database. If you change the API's port, set `JOBTRACK_API_URL` in the Streamlit terminal to the matching loopback address. Both processes are intended for local use.
 
 ## Upgrade an existing database
 
-Keep the existing SQLite file, reinstall dependencies with `python -m pip install -r requirements.txt`, and launch version 0.3 with the same database path. The app upgrades the schema automatically and keeps existing IDs and records. Deadlines, notes, and follow-up dates start blank when upgrading from the original MVP. Version 0.3 adds a separate table for job descriptions. To make a backup before upgrading, stop the app and copy the SQLite file.
+To make a backup before upgrading, stop the app and copy the SQLite file. Keep the existing file in place, reinstall dependencies with `python -m pip install -r requirements.txt`, and start the 0.4 backend with the same database path. The backend applies pending migrations in a transaction on its first request and preserves existing IDs, records, and saved job descriptions. Version 0.4 uses schema 3, which was introduced in 0.3. Earlier databases upgrade through the same migration history.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Browser[Browser] <--> UI[Streamlit frontend]
+    UI -->|HTTP via loopback| API[FastAPI routes and Pydantic contracts]
+    API --> Service[Tracking service]
+    Service --> Repo[SQLite repository and migrations]
+    Repo <--> DB[(Local SQLite database)]
+    Service --> Match[PDF extraction and CV evidence scoring]
+    Match --> Mock[Local mock provider]
+    Match -->|Explicit consent for current provider| External[Optional external AI provider]
+```
+
+Only the backend opens SQLite or the external provider connection. Uploaded CV files are processed by the local backend and the extracted text and reports remain available in the Streamlit session. The backend stores application records and saved job descriptions in SQLite.
+
+## API
+
+The [OpenAPI document](http://127.0.0.1:8000/openapi.json) describes the request bodies, response schemas, and status codes. All paths in the table use the `/api/v1` prefix except `/health`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /health` | Check API and SQLite readiness. |
+| `GET /applications` | List applications with optional `search` and `status` filters. |
+| `POST /applications` | Create an application. |
+| `GET`, `PUT`, `DELETE /applications/{id}` | Read, replace, or delete an application. |
+| `GET /dashboard` | Get status counts and eight weekly counts. |
+| `POST /applications/import`, `GET /applications/export` | Upload a CSV as multipart `file` or download a CSV. |
+| `GET`, `POST /job-descriptions` | List or save job descriptions. |
+| `PUT /job-descriptions/{id}` | Replace a saved job description. |
+| `GET /cv/provider` | Get the current provider and its consent destination. |
+| `POST /cv/extract` | Upload a PDF as multipart `file` and get page-numbered text. |
+| `POST /cv/match` | Send extracted `pages` and `job_description` as JSON to get findings and a score. |
+
+External matching requests also include `external_consent: true` and the `provider_destination` returned by `/cv/provider`. Errors use an `error` object containing a machine-readable `code`, a `message`, and a `fields` array for field validation details.
 
 ## Track applications
 
@@ -58,13 +101,13 @@ The import checks the whole file before saving. Fix any reported row and retry. 
 | Missing | The CV has no relevant evidence, or its mentions are limited to interest, explicit denial, or someone else’s work. | Zero |
 | Uncertain | Wording, ownership, or conflicting statements leave the evidence unclear. | Zero |
 
-Required qualifications are worth two points and preferred qualifications are worth one. The score is earned points divided by the available points for the extracted requirements. Both provider modes use the same local checks for relevance, experience, and negation. The optional external model proposes requirements and quotes. The local matcher checks those quotes against the source documents and evaluates the surrounding CV text before awarding credit.
+Required qualifications are worth two points and preferred qualifications are worth one. The score is earned points divided by the available points for the extracted requirements. Both provider modes use the same local checks for relevance, experience, attribution, and negation. The optional external model proposes requirements and quotes. The backend checks those quotes against the source documents and evaluates the surrounding CV text before awarding credit. Work attributed to a manager or supervisor earns no credit for the applicant.
 
 Use the score to review how clearly your CV documents the stated requirements. PDF extraction, provider choices, and wording can change it. The rules are tuned for English and may miss uncommon synonyms, implicit experience, or complex language. Review uncertain items and quotes in context. Ratings concern what the CV documents, and hiring outcomes depend on factors outside the score. Recommendations point to existing evidence or suggest adding real examples if you have them.
 
 ### Enable an external AI provider
 
-Set these variables in the process environment before launching Streamlit. The provider must support HTTPS and the OpenAI-compatible Chat Completions API with JSON mode. [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+Set these variables in the backend terminal before launching Uvicorn. The provider must support HTTPS and the OpenAI-compatible Chat Completions API with JSON mode. [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
 
 | Environment variable | Value |
 | --- | --- |
@@ -78,18 +121,23 @@ Example for macOS or Linux. Enter the key at the hidden prompt to keep it out of
 ```bash
 export JOBTRACK_LLM_PROVIDER=openai-compatible
 export JOBTRACK_LLM_MODEL=your-json-mode-model
+printf 'Provider API key: '
 read -rs JOBTRACK_LLM_API_KEY
+printf '\n'
 export JOBTRACK_LLM_API_KEY
-python -m streamlit run app.py
+python -m uvicorn jobtrack.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Job descriptions are saved in local SQLite. Uploaded PDF bytes, extracted CV text, and results are held in the local Streamlit session. External analysis requires a fresh consent checkbox for every run. When you consent, JobTrack sends the extracted CV text and saved job description to the displayed provider. The PDF file and its filename stay local. The provider handles submitted text according to its own data-retention terms. API keys stay in the process environment and authenticate requests through the Authorization header.
+External analysis requires a fresh consent checkbox for every run. When you consent, the backend sends the extracted CV text and saved job description to the displayed provider. The PDF file and its filename stay local. The provider handles submitted text according to its own data-retention terms. API keys stay in the backend process environment and authenticate requests through the Authorization header.
 
 ## Project structure
 
 | Component | Purpose |
 | --- | --- |
 | `app.py` | Streamlit entry point. Provides navigation, application forms, the searchable workspace, and CSV controls. |
+| `jobtrack/client.py` | Connects Streamlit to the local API and translates API errors for the interface. |
+| `jobtrack/api/` | Routes, Pydantic contracts, error handlers, OpenAPI documentation, and health check. |
+| `jobtrack/services.py` | Tracks applications, handles CSV transfers, manages descriptions, and enforces provider consent. |
 | `jobtrack/dashboard.py` | Displays KPI cards, the status distribution, and the weekly application chart. |
 | `jobtrack/models.py` | Defines typed application records, statuses, and shared input validation. |
 | `jobtrack/repository.py` | Reads and writes records, runs searches and statistics queries, and applies duplicate checks during writes. |
@@ -100,6 +148,7 @@ Job descriptions are saved in local SQLite. Uploaded PDF bytes, extracted CV tex
 | `evaluation/` | Labeled synthetic CV examples and a local accuracy and confusion-matrix runner. |
 | `.streamlit/config.toml` | Sets the visual theme, binds the server to localhost, and disables Streamlit usage statistics. |
 | `tests/` | Uses temporary databases, synthetic PDFs, and mocked provider responses to verify tracking, migrations, CSV safety, matching, and consent. |
+| `.github/workflows/test.yml` | Configures pytest on Python 3.11 and 3.13 for pushes and pull requests. |
 
 ## Run tests
 

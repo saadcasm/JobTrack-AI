@@ -1,24 +1,14 @@
 """Streamlit entry point for the local job application tracker."""
 
-import logging
-import os
-import sqlite3
 from datetime import date
-from pathlib import Path
 from typing import Literal
 
 import streamlit as st
 
-from jobtrack.csv_io import CSVImportError, export_csv, parse_csv
+from jobtrack.client import BackendClient, BackendError, configured_backend
 from jobtrack.dashboard import show_dashboard
 from jobtrack.matching.view import show_matcher
-from jobtrack.migrations import UnsupportedSchema
-from jobtrack.models import Application, ApplicationDetails, Status, ValidationError
-from jobtrack.repository import ApplicationNotFound, ApplicationRepository, DuplicateApplication
-
-
-LOGGER = logging.getLogger(__name__)
-DEFAULT_DATABASE = Path(__file__).resolve().parent / "data" / "jobtrack.sqlite3"
+from jobtrack.models import Application, ApplicationDetails, Status
 
 
 def application_form(
@@ -84,7 +74,7 @@ def show_table(applications: list[Application]) -> None:
     )
 
 
-def show_editor(repository: ApplicationRepository, applications: list[Application]) -> None:
+def show_editor(backend: BackendClient, applications: list[Application]) -> None:
     by_id = {application.id: application for application in applications}
     labels = {
         application.id: f"{application.details.company} · {application.details.title} (#{application.id})"
@@ -101,16 +91,14 @@ def show_editor(repository: ApplicationRepository, applications: list[Applicatio
     details = application_form(f"edit_{application.id}", "Save changes", application.details)
     if details is not None:
         try:
-            repository.update(application.id, details)
-        except ValidationError as exc:
-            st.error(str(exc))
-        except DuplicateApplication as exc:
-            st.warning(str(exc))
-        except ApplicationNotFound:
-            refresh_with_message("This application has already been deleted.", "warning")
-        except sqlite3.Error:
-            LOGGER.exception("Could not update application %s", application.id)
-            st.error("Could not save your changes. Try again.")
+            backend.save_application(details, application.id)
+        except BackendError as exc:
+            if exc.code == "application_not_found":
+                refresh_with_message("This application has already been deleted.", "warning")
+            if exc.code == "duplicate_application":
+                st.warning(str(exc))
+            else:
+                st.error(str(exc))
         else:
             refresh_with_message("Application updated.")
 
@@ -123,12 +111,11 @@ def show_editor(repository: ApplicationRepository, applications: list[Applicatio
                 st.warning("Check the confirmation box to delete this application.")
                 return
             try:
-                repository.delete(application.id)
-            except ApplicationNotFound:
-                refresh_with_message("This application has already been deleted.", "warning")
-            except sqlite3.Error:
-                LOGGER.exception("Could not delete application %s", application.id)
-                st.error("Could not delete the application. Try again.")
+                backend.delete_application(application.id)
+            except BackendError as exc:
+                if exc.code == "application_not_found":
+                    refresh_with_message("This application has already been deleted.", "warning")
+                st.error(str(exc))
             else:
                 refresh_with_message("Application deleted.")
 
@@ -139,11 +126,11 @@ def refresh_with_message(message: str, level: Literal["success", "warning"] = "s
     st.rerun()
 
 
-def show_csv_tools(repository: ApplicationRepository) -> None:
+def show_csv_tools(backend: BackendClient) -> None:
     with st.expander("Import and export CSV", icon=":material/swap_vert:"):
         st.caption("Import UTF-8 CSV files with company and title columns, or download all tracked applications.")
         st.download_button(
-            "Export all applications", data=lambda: export_csv(item.details for item in repository.list()),
+            "Export all applications", data=backend.export_applications,
             file_name="jobtrack-applications.csv", mime="text/csv", on_click="ignore", icon=":material/download:",
         )
         upload_version = st.session_state.get("csv_upload_version", 0)
@@ -151,56 +138,49 @@ def show_csv_tools(repository: ApplicationRepository) -> None:
         if not st.button("Import applications", disabled=upload is None) or upload is None:
             return
         try:
-            records = parse_csv(upload.getvalue())
-            if not records:
+            result = backend.import_applications(upload.getvalue())
+        except BackendError as exc:
+            st.error(str(exc))
+        else:
+            if not (result.added or result.skipped_duplicates):
                 st.info("This CSV has no application rows.")
                 return
-            result = repository.import_applications(records)
-        except CSVImportError as exc:
-            st.error(str(exc))
-        except sqlite3.Error:
-            LOGGER.exception("Could not import applications")
-            st.error("Could not import applications. Try again.")
-        else:
             st.session_state["csv_upload_version"] = upload_version + 1
             applications = "application" if result.added == 1 else "applications"
             duplicates = "duplicate" if result.skipped_duplicates == 1 else "duplicates"
             refresh_with_message(f"Imported {result.added} {applications}. Skipped {result.skipped_duplicates} {duplicates}.")
 
 
-def show_applications(repository: ApplicationRepository) -> None:
+def show_applications(backend: BackendClient) -> None:
     with st.expander("Add application", icon=":material/add_circle:"):
         blank = ApplicationDetails("", "", "", "", "", None, Status.APPLIED)
         details = application_form("add", "Add application", blank)
         if details is not None:
             try:
-                repository.add(details)
-            except ValidationError as exc:
-                st.error(str(exc))
-            except DuplicateApplication as exc:
-                st.warning(str(exc))
-            except sqlite3.Error:
-                LOGGER.exception("Could not add application")
-                st.error("Could not add the application. Try again.")
+                backend.save_application(details)
+            except BackendError as exc:
+                if exc.code == "duplicate_application":
+                    st.warning(str(exc))
+                else:
+                    st.error(str(exc))
             else:
                 refresh_with_message("Application added.")
 
-    show_csv_tools(repository)
+    show_csv_tools(backend)
     search_column, status_column = st.columns([3, 1])
     query = search_column.text_input("Search applications", placeholder="Company, job title, or location")
     status = status_column.selectbox(
         "Filter by status", [None, *Status], format_func=lambda value: value.value if value else "All statuses",
     )
     try:
-        applications = repository.list(query, status)
-    except sqlite3.Error:
-        LOGGER.exception("Could not list applications")
-        st.error("Could not load applications. Try again.")
+        applications = backend.list_applications(query, status)
+    except BackendError as exc:
+        st.error(str(exc))
         return
 
     if applications:
         show_table(applications)
-        show_editor(repository, applications)
+        show_editor(backend, applications)
     elif query.strip() or status:
         st.info("No applications match your search and status filter.")
     else:
@@ -220,27 +200,20 @@ def main() -> None:
         else:
             st.warning(message)
 
-    database_path = Path(os.environ.get("JOBTRACK_DB_PATH") or DEFAULT_DATABASE).expanduser()
-    repository = ApplicationRepository(database_path)
     try:
-        repository.initialize()
-        counts = repository.status_counts()
-        weekly = repository.weekly_counts(date.today())
-    except UnsupportedSchema:
-        st.error("This database requires a newer release of JobTrack AI.")
-        return
-    except (OSError, sqlite3.Error):
-        LOGGER.exception("Could not open the application database")
-        st.error("Could not open the database. Check that the database folder is writable and try again.")
+        backend = configured_backend()
+        statistics = backend.dashboard()
+    except BackendError as exc:
+        st.error(str(exc))
         return
 
     dashboard, applications, matcher = st.tabs(["Dashboard", "Applications", "CV match"], key="workspace_tab")
     with dashboard:
-        show_dashboard(counts, weekly)
+        show_dashboard(statistics.status_counts, {week.week_start: week.count for week in statistics.weekly_counts})
     with applications:
-        show_applications(repository)
+        show_applications(backend)
     with matcher:
-        show_matcher(repository)
+        show_matcher(backend)
 
 
 if __name__ == "__main__":

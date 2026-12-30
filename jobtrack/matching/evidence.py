@@ -71,13 +71,26 @@ INTENT = re.compile(
     r"(?:would|could|might) (?:have |like to )?(?:learn|use[ds]?|build|built|deploy\w*|implement\w*)|applied for|"
     r"consider(?:ed|ing) (?:using|learning))\b",
 )
+MANAGER = r"(?:direct |line |former |engineering |project |team |technical |senior )*(?:managers?|supervisors?)"
+MANAGER_ACTION = re.compile(
+    r"\b" + MANAGER + r"\s+(?:(?:who|that|has|had|was|were|been|personally|previously|also|first)\s+)*"
+    + USE.pattern,
+)
+PASSIVE_MANAGER = re.compile(
+    r"\b(?:used|built|written|developed|deployed|managed|maintained|implemented|configured|automated)"
+    r"\s+(?:(?:largely|primarily|personally)\s+)?by\s+(?:(?:my|our|the|a|an)\s+)?" + MANAGER + r"\b",
+)
 OTHER_PERSON = re.compile(
     r"\b(?:teammates?|colleagues?|coworkers?|another developer|other developers|vendors?|"
-    r"the instructor|a contractor|the team|staff|consultants?|other engineers)\s+(?:who\s+|that\s+)?"
-    r"(?:used|built|wrote|developed|deployed|managed|maintained|implemented)\b",
+    r"the instructor|a contractor|the team|staff|consultants?|other engineers|" + MANAGER + r")"
+    r"\s+(?:who\s+|that\s+)?(?:personally\s+)?"
+    r"(?:used|built|wrote|developed|deployed|managed|maintained|implemented|configured|automated)\b",
 )
 AMBIGUOUS_ACTOR = re.compile(r"\b(?:we|(?:our|a) team(?: that)?)\s+(?:used|built|developed|deployed|managed|implemented)\b")
-ATTRIBUTED_ACTIVITY = re.compile(r"\b(?:team|developers?|engineers?|staff|colleagues?)\s+(?:using|building|deploying|working with)\b")
+ATTRIBUTED_ACTIVITY = re.compile(
+    r"\b(?:team|developers?|engineers?|staff|colleagues?|" + MANAGER + r")"
+    r"\s+(?:in\s+)?(?:using|building|developing|deploying|implementing|working with)\b",
+)
 HYPOTHETICAL = re.compile(r"\b(?:would|could|might)\s+(?:help|improve|enable|streamline|allow|be useful)\b")
 LEARNING = re.compile(
     r"\b(?:practiced|familiar with|limited experience|course(?:work)?|bootcamp|tutorials?|"
@@ -119,6 +132,7 @@ class Context:
     text: str
     normalized: str
     followup_denial: str | None = None
+    attributed_to_manager: bool = False
 
 
 def build_contexts(pages: tuple[CVPage, ...]) -> tuple[Context, ...]:
@@ -126,10 +140,22 @@ def build_contexts(pages: tuple[CVPage, ...]) -> tuple[Context, ...]:
     for page in pages:
         for line in _logical_lines(page.text):
             clauses = [clause.strip() for clause in CLAUSE_BREAK.split(line) if clause.strip()]
+            boundaries = [separator.group().strip().lower() for separator in CLAUSE_BREAK.finditer(line)]
+            # A coordinated verb without its own subject shares the previous actor.
+            manager_actors = [bool(MANAGER_ACTION.search(_normalize(clause)) or PASSIVE_MANAGER.search(_normalize(clause)))
+                              for clause in clauses]
+            if len(boundaries) == len(clauses) - 1:
+                for index, boundary in enumerate(boundaries):
+                    following = _normalize(clauses[index + 1])
+                    if boundary.strip(" ,") in {"and", "then"} and not re.match(r"^i\b", following):
+                        if manager_actors[index]:
+                            manager_actors[index + 1] = True
+                        if PASSIVE_MANAGER.search(following):
+                            manager_actors[index] = True
             for index, clause in enumerate(clauses):
                 following = clauses[index + 1] if index + 1 < len(clauses) else ""
                 denial = following if PRONOUN_DENIAL.search(_normalize(following)) else None
-                contexts.append(Context(page.number, clause, _normalize(clause), denial))
+                contexts.append(Context(page.number, clause, _normalize(clause), denial, manager_actors[index]))
     return tuple(contexts)
 
 
@@ -169,7 +195,10 @@ def assess_evidence(
                 original_case = _normalized_case(context.text)[mention.start():mention.end()]
                 if original_case.islower():
                     continue
-            status, reason = _classify(context.normalized, mention, job, duration, scope)
+            if context.attributed_to_manager:
+                status, reason = SkillStatus.MISSING, "The activity is attributed to a manager or supervisor."
+            else:
+                status, reason = _classify(context.normalized, mention, job, duration, scope)
             finding = SkillFinding(requirement, status, reason, _context_quote(context, mention.start()))
             if context.followup_denial and status in {SkillStatus.DEMONSTRATED, SkillStatus.PARTIAL}:
                 followup = _normalize(context.followup_denial)
