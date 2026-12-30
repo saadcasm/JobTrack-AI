@@ -1,0 +1,7 @@
+{
+  "source": "mock-inbox",
+  "event_id": "rejection-demo-001",
+  "application_id": 1,
+  "event": "rejection",
+  "occurred_at": "2026-01-09T15:00:00Z"
+}

@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from pathlib import Path
 
@@ -6,7 +6,6 @@ import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
-from jobtrack.api.main import create_app
 from jobtrack.csv_io import parse_csv
 from jobtrack.matching.pdf import MAX_PDF_MB, CVPage
 from jobtrack.matching.providers import MockProvider, ProviderError
@@ -17,8 +16,8 @@ PREFIX = "/api/v1"
 
 
 @pytest.fixture
-def api(tmp_path: Path) -> Iterator[TestClient]:
-    with TestClient(create_app(tmp_path / "jobtrack.sqlite3", MockProvider)) as client:
+def api(tmp_path: Path, api_client: Callable[..., TestClient]) -> Iterator[TestClient]:
+    with api_client(tmp_path / "jobtrack.sqlite3") as client:
         yield client
 
 
@@ -26,7 +25,7 @@ def test_health_and_swagger_contract(api: TestClient) -> None:
     assert api.get("/health").json() == {"status": "ok"}
     assert "Swagger UI" in api.get("/docs").text
     spec = api.get("/openapi.json").json()
-    assert spec["info"]["version"] == "0.4.0"
+    assert spec["info"]["version"] == "0.5.0"
     assert set(spec["paths"][f"{PREFIX}/applications/{{application_id}}"]) == {"get", "put", "delete"}
     assert "multipart/form-data" in spec["paths"][f"{PREFIX}/cv/extract"]["post"]["requestBody"]["content"]
     assert spec["paths"][f"{PREFIX}/cv/match"]["post"]["responses"]["422"]["content"]["application/json"]["schema"]["$ref"].endswith("/ErrorResponse")
@@ -79,8 +78,8 @@ def test_validation_and_framework_errors_use_the_same_envelope(api: TestClient) 
         assert "secret-invalid-value" not in response.text
 
 
-def test_database_unavailable_reports_unhealthy(tmp_path: Path) -> None:
-    with TestClient(create_app(tmp_path, MockProvider)) as client:
+def test_database_unavailable_reports_unhealthy(tmp_path: Path, api_client: Callable[..., TestClient]) -> None:
+    with api_client(tmp_path) as client:
         response = client.get("/health")
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "database_unavailable"
@@ -143,7 +142,9 @@ def test_invalid_cv_and_invalid_match_input(api: TestClient) -> None:
     assert "Private test CV text" not in duplicate.text
 
 
-def test_external_match_requires_boolean_consent_and_the_current_destination(tmp_path: Path) -> None:
+def test_external_match_requires_boolean_consent_and_the_current_destination(
+    tmp_path: Path, api_client: Callable[..., TestClient],
+) -> None:
     calls: list[tuple[CVPage, ...]] = []
 
     class ExternalProvider:
@@ -157,7 +158,7 @@ def test_external_match_requires_boolean_consent_and_the_current_destination(tmp
                 cv_evidence=CVEvidence(page=1, quote=pages[0].text),
             )])
 
-    with TestClient(create_app(tmp_path / "jobtrack.sqlite3", ExternalProvider)) as api:
+    with api_client(tmp_path / "jobtrack.sqlite3", ExternalProvider) as api:
         provider = api.get(f"{PREFIX}/cv/provider").json()
         assert provider["external_destination"] == "example.test"
         body = {"pages": [{"number": 1, "text": "Built Python tools."}], "job_description": "Required: Python"}
@@ -172,11 +173,11 @@ def test_external_match_requires_boolean_consent_and_the_current_destination(tmp
         assert calls == [(CVPage(1, "Built Python tools."),)]
 
 
-def test_provider_configuration_error_leaves_tracker_available(tmp_path: Path) -> None:
+def test_provider_configuration_error_leaves_tracker_available(tmp_path: Path, api_client: Callable[..., TestClient]) -> None:
     def broken_provider() -> MockProvider:
         raise ProviderError("Set the external model first.")
 
-    with TestClient(create_app(tmp_path / "jobtrack.sqlite3", broken_provider)) as client:
+    with api_client(tmp_path / "jobtrack.sqlite3", broken_provider) as client:
         assert client.get("/health").status_code == 200
         assert client.get(f"{PREFIX}/applications").json() == []
         unavailable = client.get(f"{PREFIX}/cv/provider")

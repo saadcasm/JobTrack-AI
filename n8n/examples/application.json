@@ -1,0 +1,14 @@
+{
+  "source": "mock-board",
+  "event_id": "application-demo-001",
+  "application": {
+    "company": "Example Robotics",
+    "title": "Platform Engineer",
+    "location": "Remote",
+    "url": "https://example.test/jobs?jobId=42&utm_source=demo",
+    "application_date": "2026-01-05",
+    "deadline": "2026-01-07",
+    "follow_up_date": "2026-01-08",
+    "status": "Applied"
+  }
+}

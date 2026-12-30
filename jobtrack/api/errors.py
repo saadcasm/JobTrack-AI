@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
 from jobtrack.api.schemas import ErrorDetail, ErrorField, ErrorResponse
+from jobtrack.automation.models import EventConflict, RetriesExhausted, RetryableFailure, RunNotFound
 from jobtrack.csv_io import CSVImportError
 from jobtrack.matching.pdf import CVReadError
 from jobtrack.matching.providers import ProviderError
@@ -26,7 +27,26 @@ class UploadTooLarge(ValueError):
     """A multipart upload exceeds the processing limit."""
 
 
+class InvalidAPIKey(PermissionError):
+    """The request did not present a valid key."""
+
+
+class InsufficientAccess(PermissionError):
+    """The supplied key is valid for a different scope."""
+
+
+class AuthenticationUnavailable(RuntimeError):
+    """The server's API key is missing or invalid."""
+
+
 DOMAIN_ERRORS = {
+    EventConflict: (409, "event_conflict", None),
+    RetriesExhausted: (409, "retries_exhausted", None),
+    RetryableFailure: (503, "workflow_retryable", None),
+    RunNotFound: (404, "run_not_found", "This workflow execution does not exist."),
+    InvalidAPIKey: (401, "invalid_api_key", "Send a valid JobTrack API key in the X-API-Key header."),
+    InsufficientAccess: (403, "insufficient_access", "This API key is scoped to automation operations."),
+    AuthenticationUnavailable: (503, "authentication_unavailable", "Check that the backend API keys are configured and distinct."),
     ApplicationNotFound: (404, "application_not_found", "This application no longer exists."),
     JobDescriptionNotFound: (404, "description_not_found", "This job description no longer exists."),
     DuplicateApplication: (409, "duplicate_application", None),
@@ -48,7 +68,10 @@ def _error(status: int, code: str, message: str, fields: list[ErrorField] | None
 
 async def _domain_error(_: Request, exc: Exception) -> JSONResponse:
     status, code, message = DOMAIN_ERRORS[type(exc)]
-    return _error(status, code, message if message is not None else str(exc))
+    response = _error(status, code, message if message is not None else str(exc))
+    if isinstance(exc, RetryableFailure):
+        response.headers["Retry-After"] = "2"
+    return response
 
 
 def install_error_handlers(app: FastAPI) -> None:

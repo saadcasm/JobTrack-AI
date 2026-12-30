@@ -1,0 +1,7 @@
+{
+  "source": "mock-inbox",
+  "event_id": "interview-demo-001",
+  "application_id": 1,
+  "event": "interview_invitation",
+  "occurred_at": "2026-01-08T14:00:00Z"
+}

@@ -5,6 +5,7 @@ from typing import Literal
 
 import streamlit as st
 
+from jobtrack.automation.view import show_automation_activity
 from jobtrack.client import BackendClient, BackendError, configured_backend
 from jobtrack.dashboard import show_dashboard
 from jobtrack.matching.view import show_matcher
@@ -210,6 +211,7 @@ def main() -> None:
     dashboard, applications, matcher = st.tabs(["Dashboard", "Applications", "CV match"], key="workspace_tab")
     with dashboard:
         show_dashboard(statistics.status_counts, {week.week_start: week.count for week in statistics.weekly_counts})
+        show_automation_activity(backend)
     with applications:
         show_applications(backend)
     with matcher:

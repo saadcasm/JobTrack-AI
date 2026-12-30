@@ -11,6 +11,7 @@ from jobtrack.api.schemas import (
     DescriptionResponse, ErrorResponse, HealthResponse, ImportResponse, MatchInput, MatchResponse,
     ProviderResponse, WeeklyCount,
 )
+from jobtrack.api.security import require_user_key
 from jobtrack.matching.pdf import MAX_PDF_MB, CVPage
 from jobtrack.matching.service import SCORING_VERSION
 from jobtrack.models import Status
@@ -27,12 +28,13 @@ Service = Annotated[TrackingService, Depends(_service)]
 RecordId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 UploadedFile = Annotated[UploadFile, File()]
 router = APIRouter(responses={422: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
-api = APIRouter(prefix=API_PREFIX)
+api = APIRouter(prefix=API_PREFIX, dependencies=[Depends(require_user_key)], responses={401: {"model": ErrorResponse}})
 
 
 @router.get("/health", tags=["Health"])
-def health(service: Service) -> HealthResponse:
-    service.check_health()
+def health(request: Request) -> HealthResponse:
+    request.app.state.security.check_configuration()
+    _service(request).check_health()
     return HealthResponse()
 
 

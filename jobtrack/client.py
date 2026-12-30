@@ -8,10 +8,12 @@ import httpx
 from pydantic import TypeAdapter, ValidationError
 
 from jobtrack.api import API_PREFIX
+from jobtrack.api.automation_schemas import ActivityResponse
 from jobtrack.api.schemas import (
     ApplicationInput, ApplicationResponse, CVTextResponse, DashboardResponse, DescriptionResponse,
     ErrorResponse, ImportResponse, MatchInput, MatchResponse, ProviderResponse,
 )
+from jobtrack.api.security import API_KEY_HEADER, KEY_PATTERN
 from jobtrack.models import Application, ApplicationDetails, Status
 
 
@@ -25,7 +27,7 @@ class BackendError(RuntimeError):
 
 
 class BackendClient:
-    def __init__(self, base_url: str, http_client: httpx.Client | None = None) -> None:
+    def __init__(self, base_url: str, api_key: str, http_client: httpx.Client | None = None) -> None:
         try:
             parsed = urlsplit(base_url)
             port = parsed.port
@@ -38,6 +40,9 @@ class BackendClient:
         ):
             raise BackendError("invalid_backend_url", "Set JOBTRACK_API_URL to a local API address such as http://127.0.0.1:8000.")
         self.base_url = base_url.rstrip("/")
+        if not KEY_PATTERN.fullmatch(api_key):
+            raise BackendError("missing_api_key", "Set JOBTRACK_API_KEY in the Streamlit terminal to the backend API key.")
+        self._api_key = api_key
         self._http_client = http_client
 
     def _request(
@@ -46,12 +51,14 @@ class BackendClient:
     ) -> httpx.Response:
         files = {"file": file} if file is not None else None
         url = f"{self.base_url}{API_PREFIX}{path}"
+        headers = {API_KEY_HEADER: self._api_key}
         try:
             if self._http_client is not None:
-                response = self._http_client.request(method, url, params=params, json=body, files=files)
+                response = self._http_client.request(method, url, params=params, json=body, files=files, headers=headers,
+                                                     follow_redirects=False)
             else:
                 with httpx.Client(timeout=httpx.Timeout(65, connect=3), trust_env=False) as client:
-                    response = client.request(method, url, params=params, json=body, files=files)
+                    response = client.request(method, url, params=params, json=body, files=files, headers=headers)
         except (httpx.RequestError, httpx.InvalidURL):
             raise BackendError("backend_unreachable", "Could not reach the JobTrack API. Check that the local backend is running.") from None
         if not response.is_success:
@@ -92,6 +99,9 @@ class BackendClient:
     def dashboard(self) -> DashboardResponse:
         return self._validated(DashboardResponse, self._request("GET", "/dashboard"))
 
+    def automation_activity(self) -> ActivityResponse:
+        return self._validated(ActivityResponse, self._request("GET", "/automation/activity"))
+
     def export_applications(self) -> bytes:
         return self._request("GET", "/applications/export").content
 
@@ -129,4 +139,4 @@ class BackendClient:
 
 
 def configured_backend() -> BackendClient:
-    return BackendClient(os.environ.get("JOBTRACK_API_URL") or "http://127.0.0.1:8000")
+    return BackendClient(os.environ.get("JOBTRACK_API_URL") or "http://127.0.0.1:8000", os.environ.get("JOBTRACK_API_KEY", ""))

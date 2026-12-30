@@ -36,6 +36,38 @@ MIGRATIONS = (
         )
         """,
     ),
+    (
+        """
+        CREATE TABLE automation_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workflow TEXT NOT NULL,
+            event_key TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('pending', 'succeeded', 'duplicate', 'skipped', 'retryable', 'failed')),
+            application_id INTEGER,
+            event_at TEXT,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            replays INTEGER NOT NULL DEFAULT 0,
+            result TEXT NOT NULL DEFAULT '{}',
+            last_error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (workflow, event_key)
+        )
+        """,
+        """
+        CREATE TABLE automation_attempts (
+            run_id INTEGER NOT NULL REFERENCES automation_runs(id),
+            number INTEGER NOT NULL,
+            state TEXT NOT NULL,
+            error TEXT,
+            occurred_at TEXT NOT NULL,
+            PRIMARY KEY (run_id, number)
+        )
+        """,
+        "CREATE INDEX automation_by_application_event ON automation_runs (workflow, application_id, event_at)",
+        "CREATE INDEX automation_by_updated_time ON automation_runs (updated_at DESC, id DESC)",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

@@ -1,42 +1,65 @@
 # JobTrack AI
 
-JobTrack AI 0.4 is a local job application tracker with a Streamlit frontend, a FastAPI backend, and SQLite. Use the dashboard to see your pipeline and weekly activity, the applications workspace to manage roles, and **CV match** to compare a PDF CV with a saved job description.
+JobTrack AI 0.5 is a local job application tracker with a Streamlit frontend, a FastAPI backend, SQLite, and optional n8n workflows. The dashboard shows application statistics and automation activity. You can also manage applications and compare a PDF CV with a saved job description.
 
 ## Set up and run
 
-Use Python 3.11 or newer. From the project folder, run the following commands on macOS or Linux.
+Use Python 3.11 or newer. From the project folder, install dependencies and generate your local keys once. The command creates a private, Git-ignored file and refuses to overwrite an existing one.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m uvicorn jobtrack.api.main:app --host 127.0.0.1 --port 8000
+(umask 077; set -C; python - <<'PY' > .env.local
+from secrets import token_urlsafe
+
+for name in ("JOBTRACK_API_KEY", "JOBTRACK_AUTOMATION_API_KEY", "JOBTRACK_WEBHOOK_KEY"):
+    print(f"{name}={token_urlsafe(32)}")
+PY
+)
+```
+
+In the backend terminal, load the keys and start FastAPI.
+
+```bash
+set -a
+source .env.local
+set +a
+python -m uvicorn jobtrack.api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 In a second terminal, activate the same environment and start Streamlit.
 
 ```bash
 source .venv/bin/activate
+export JOBTRACK_API_KEY="$(sed -n 's/^JOBTRACK_API_KEY=//p' .env.local)"
 python -m streamlit run app.py
 ```
 
-On Windows PowerShell, create the environment with `py -3 -m venv .venv` and activate it in both terminals with `.\.venv\Scripts\Activate.ps1`. Use the same install and launch commands.
+On Windows PowerShell, create the environment with `py -3 -m venv .venv` and activate it in both terminals with `.\.venv\Scripts\Activate.ps1`. Generate distinct keys with `python -c "from secrets import token_urlsafe; print(token_urlsafe(32))"` and load them through your shell or secret manager. Streamlit needs `JOBTRACK_API_KEY`. The backend needs the same key and also accepts the optional `JOBTRACK_AUTOMATION_API_KEY` for n8n.
 
-Open the [Streamlit dashboard](http://127.0.0.1:8501), [Swagger API docs](http://127.0.0.1:8000/docs), or [backend health check](http://127.0.0.1:8000/health). The backend creates `data/jobtrack.sqlite3` on the first API request. Set `JOBTRACK_DB_PATH` in the backend terminal to use a different database. If you change the API's port, set `JOBTRACK_API_URL` in the Streamlit terminal to the matching loopback address. Both processes are intended for local use.
+Open the [Streamlit dashboard](http://127.0.0.1:8501), [Swagger API docs](http://127.0.0.1:8000/docs), or [backend health check](http://127.0.0.1:8000/health). In Swagger, use **Authorize** with the application key. The backend creates `data/jobtrack.sqlite3` on the first API request. Set `JOBTRACK_DB_PATH` in the backend terminal to use a different database. If you change the API's port, set `JOBTRACK_API_URL` in the Streamlit terminal to the matching loopback address.
+
+Every versioned API path requires `X-API-Key`. The application key can access the tracker and automation log. The optional distinct automation key can only invoke workflow actions. Set both keys to independently generated values. The health endpoint and OpenAPI documentation are available without a key. The API accepts loopback Host names by default and enforces same-origin requests when a browser sends an `Origin` header. `JOBTRACK_ALLOWED_HOSTS` can add exact comma-separated host names when required for a local n8n layout.
 
 ## Upgrade an existing database
 
-To make a backup before upgrading, stop the app and copy the SQLite file. Keep the existing file in place, reinstall dependencies with `python -m pip install -r requirements.txt`, and start the 0.4 backend with the same database path. The backend applies pending migrations in a transaction on its first request and preserves existing IDs, records, and saved job descriptions. Version 0.4 uses schema 3, which was introduced in 0.3. Earlier databases upgrade through the same migration history.
+Stop both app processes and copy the SQLite file before upgrading. Keep the existing file in place, reinstall dependencies with `python -m pip install -r requirements.txt`, load the API keys, and start the 0.5 backend with the same database path. The backend applies pending migrations transactionally on its first request. Schema 4 adds the workflow ledger and attempt history. Existing applications, IDs, and saved descriptions are preserved.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     Browser[Browser] <--> UI[Streamlit frontend]
-    UI -->|HTTP via loopback| API[FastAPI routes and Pydantic contracts]
+    UI -->|Application key on loopback| API[FastAPI authentication and routes]
+    Intake[Synthetic intake and inbox events] -->|Webhook credential| N8N[n8n webhooks and schedules]
+    N8N -->|Scoped automation key| API
     API --> Service[Tracking service]
+    API --> Automation[Automation service]
     Service --> Repo[SQLite repository and migrations]
     Repo <--> DB[(Local SQLite database)]
+    Automation -->|Atomic application changes and execution logs| DB
+    Automation --> MockDelivery[Mock reminders and reports]
     Service --> Match[PDF extraction and CV evidence scoring]
     Match --> Mock[Local mock provider]
     Match -->|Explicit consent for current provider| External[Optional external AI provider]
@@ -61,8 +84,74 @@ The [OpenAPI document](http://127.0.0.1:8000/openapi.json) describes the request
 | `GET /cv/provider` | Get the current provider and its consent destination. |
 | `POST /cv/extract` | Upload a PDF as multipart `file` and get page-numbered text. |
 | `POST /cv/match` | Send extracted `pages` and `job_description` as JSON to get findings and a score. |
+| `POST /automation/webhooks/applications`, `POST /automation/webhooks/status` | Ingest an application or process an interview or rejection event. |
+| `POST /automation/reminders/run`, `POST /automation/reports/weekly` | Run reminder scans and generate weekly reports in mock delivery mode. |
+| `GET /automation/activity`, `GET /automation/runs/{id}/attempts` | Read workflow outcomes and retry history with the application key. |
 
 External matching requests also include `external_consent: true` and the `provider_destination` returned by `/cv/provider`. Errors use an `error` object containing a machine-readable `code`, a `message`, and a `fields` array for field validation details.
+
+## Set up the n8n workflows
+
+1. Start the authenticated JobTrack backend. In another terminal, start a local n8n instance. The workflow files target n8n 2.50 and use `http://127.0.0.1:8000` as the backend URL. [Install n8n with npm](https://docs.n8n.io/hosting/installation/npm/)
+
+   ```bash
+   N8N_LISTEN_ADDRESS=127.0.0.1 N8N_DIAGNOSTICS_ENABLED=false \
+     N8N_VERSION_NOTIFICATIONS_ENABLED=false N8N_TEMPLATES_ENABLED=false \
+     GENERIC_TIMEZONE=UTC npx n8n@2.50.22 start
+   ```
+
+2. Open the [local n8n editor](http://localhost:5678), complete local owner setup if prompted, and import each JSON file from [`n8n/workflows`](n8n/workflows/). Create two **Header Auth** credentials in n8n. [Workflow import](https://docs.n8n.io/hosting/cli-commands/#import-workflows-and-credentials) [Header Auth credentials](https://docs.n8n.io/integrations/builtin/credentials/httprequest/#using-header-auth)
+
+   | Credential | Header name | Value | Assign to |
+   | --- | --- | --- | --- |
+   | JobTrack backend | `X-API-Key` | `JOBTRACK_AUTOMATION_API_KEY` | HTTP Request nodes in all five workflows |
+   | JobTrack ingress | `X-JobTrack-Webhook-Key` | `JOBTRACK_WEBHOOK_KEY` | Webhook trigger nodes |
+
+3. Use **Manual test** for either schedule workflow. Publish the workflows when you want active schedules and production webhook URLs. Reminders run daily at 09:00 UTC. Reports run Mondays at 09:00 UTC for the prior Monday through Sunday. [Schedule Trigger](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.scheduletrigger/)
+4. Send the synthetic application and inbox events in [`n8n/examples`](n8n/examples/) to the webhook URLs shown in n8n. Use the matching ingress header and `Content-Type: application/json`. Replace `application_id` in the interview and rejection examples with the ID returned by intake. Use the test URL while n8n is listening for a test event, or the `/webhook/` URL after publishing. [Webhook node](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/)
+
+| Workflow file | What it does |
+| --- | --- |
+| `application-ingestion.json` | Receives `jobtrack-applications` events and creates unique applications. |
+| `interview-invitation.json` | Receives `jobtrack-interview` events and moves eligible applications to Interviewing. |
+| `application-rejection.json` | Receives `jobtrack-rejection` events and moves eligible applications to Rejected. |
+| `application-reminders.json` | Records a mock notification for each active deadline or follow-up due by tomorrow, including overdue dates. |
+| `weekly-performance-report.json` | Records a mock report with applications submitted, current status counts for that cohort, and automated interview and rejection changes in the reporting week. |
+
+Workflow imports start inactive. Assign the credentials before running them. The workflow nodes use local HTTP requests, and reminder and report content appears in **Dashboard → Automation activity → Mock reminders and weekly reports**. To reproduce the historical examples, use a test database and POST `reminders.json` or `weekly-report.json` directly to their API paths with the automation key. Run the reminder example before applying the rejection event, since closed applications are excluded from reminders.
+
+For example, after loading `.env.local` in your test terminal, send the sample intake event to the published workflow.
+
+```bash
+curl --fail-with-body --config - --json @n8n/examples/application.json \
+  http://localhost:5678/webhook/jobtrack-applications <<EOF
+header = "X-JobTrack-Webhook-Key: ${JOBTRACK_WEBHOOK_KEY}"
+EOF
+```
+
+### Duplicates, retries, and execution history
+
+- Keep `source` and `event_id` stable when retrying an intake or status event. The backend returns the original result for the same payload and responds with `409` when the same key is used for different data. Listing-level deduplication also catches submissions with different event IDs.
+- Status events need an ISO 8601 timestamp with a timezone. The backend skips stale events and protects Offer, Withdrawn, and Rejected from automated transitions. Existing applications can still be edited in the tracker.
+- The ledger deduplicates reminders by application, date, and reminder type, and reports by week. Change a deadline or follow-up date to make that occurrence eligible for a new reminder.
+- n8n HTTP nodes make up to three attempts with a two-second delay. The backend records up to three attempts per accepted workflow action. A retryable failure returns `503`, and a rerun resumes unfinished actions. A reminder scan reports exhausted items in its failed count. Status and weekly-report triggers return `409` when their action reaches its limit.
+- Automation activity shows outcomes, attempt counts, and replays. The attempts endpoint provides individual retry records. n8n execution-data saving is disabled in the exported workflows, and JobTrack keeps the audit history in SQLite.
+
+```mermaid
+sequenceDiagram
+    participant N as n8n
+    participant A as JobTrack API
+    participant D as SQLite ledger
+    N->>A: Authenticated event or schedule trigger
+    A->>D: Begin transaction and check event key
+    alt New or retryable action
+        A->>D: Commit action outcome and attempt together
+        A-->>N: Result or retryable error
+    else Completed event with matching payload
+        A->>D: Increment replay count
+        A-->>N: Previously recorded result
+    end
+```
 
 ## Track applications
 
@@ -125,7 +214,7 @@ printf 'Provider API key: '
 read -rs JOBTRACK_LLM_API_KEY
 printf '\n'
 export JOBTRACK_LLM_API_KEY
-python -m uvicorn jobtrack.api.main:app --host 127.0.0.1 --port 8000
+python -m uvicorn jobtrack.api.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
 External analysis requires a fresh consent checkbox for every run. When you consent, the backend sends the extracted CV text and saved job description to the displayed provider. The PDF file and its filename stay local. The provider handles submitted text according to its own data-retention terms. API keys stay in the backend process environment and authenticate requests through the Authorization header.
@@ -138,6 +227,8 @@ External analysis requires a fresh consent checkbox for every run. When you cons
 | `jobtrack/client.py` | Connects Streamlit to the local API and translates API errors for the interface. |
 | `jobtrack/api/` | Routes, Pydantic contracts, error handlers, OpenAPI documentation, and health check. |
 | `jobtrack/services.py` | Tracks applications, handles CSV transfers, manages descriptions, and enforces provider consent. |
+| `jobtrack/automation/` | Executes workflow actions, records mock notifications and attempts, and renders automation activity. |
+| `n8n/` | Importable workflow JSON and example application, status, reminder, and report data. |
 | `jobtrack/dashboard.py` | Displays KPI cards, the status distribution, and the weekly application chart. |
 | `jobtrack/models.py` | Defines typed application records, statuses, and shared input validation. |
 | `jobtrack/repository.py` | Reads and writes records, runs searches and statistics queries, and applies duplicate checks during writes. |

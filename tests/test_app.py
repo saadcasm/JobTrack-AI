@@ -133,3 +133,15 @@ def test_import_updates_charts_and_invalid_upload_keeps_data(tmp_path: Path, bin
     button(app, "Import applications").click().run()
     assert "Line 3" in app.error[0].value
     assert len(ApplicationRepository(database).list()) == 2
+
+
+def test_dashboard_displays_workflow_history_from_the_api(tmp_path: Path, bind_backend: Callable[..., TestClient]) -> None:
+    api = bind_backend(tmp_path / "automation.sqlite3")
+    api.post("/api/v1/automation/webhooks/applications", json={
+        "source": "mock-board", "event_id": "dashboard-test", "application": {"company": "Example", "title": "Engineer"},
+    }).raise_for_status()
+    app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+    assert not app.exception
+    assert any(item.value == "Automation activity" for item in app.subheader)
+    assert app.dataframe[0].value.iloc[0]["Event"] == "mock-board:dashboard-test"
+    assert app.dataframe[0].value.iloc[0]["State"] == "Succeeded"

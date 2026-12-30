@@ -1,4 +1,5 @@
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
 from datetime import date
@@ -7,9 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from jobtrack.api.main import create_app
 from jobtrack.migrations import MIGRATIONS, SCHEMA_VERSION, UnsupportedSchema
-from jobtrack.matching.providers import MockProvider
 from jobtrack.models import MAX_JOB_DESCRIPTION_CHARS, Application, ApplicationDetails, JobDescription, Status, ValidationError
 from jobtrack.repository import ApplicationRepository, JobDescriptionNotFound
 
@@ -106,8 +105,10 @@ def test_v03_migration_preserves_v02_data_and_saves_descriptions(mvp_database: P
     assert reopened.list_job_descriptions() == [JobDescription(description_id, "Required: Python")]
 
 
-def test_api_health_upgrades_the_existing_database_before_serving_records(mvp_database: Path) -> None:
-    with TestClient(create_app(mvp_database, MockProvider)) as api:
+def test_api_health_upgrades_the_existing_database_before_serving_records(
+    mvp_database: Path, api_client: Callable[..., TestClient],
+) -> None:
+    with api_client(mvp_database) as api:
         assert api.get("/health").status_code == 200
         items = api.get("/api/v1/applications").json()
         assert [item["id"] for item in items] == [17, 29]
@@ -118,4 +119,29 @@ def test_api_health_upgrades_the_existing_database_before_serving_records(mvp_da
         assert api.get("/health").status_code == 200
     with closing(sqlite3.connect(mvp_database)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_v05_migrates_a_v04_database_without_changing_user_records(
+    mvp_database: Path, api_client: Callable[..., TestClient],
+) -> None:
+    with closing(sqlite3.connect(mvp_database)) as connection, connection:
+        for statements in MIGRATIONS[1:3]:
+            for statement in statements:
+                connection.execute(statement)
+        connection.execute("UPDATE applications SET notes = 'Original notes', follow_up_date = '2026-01-05' WHERE id = 17")
+        connection.execute("INSERT INTO job_descriptions (id, text) VALUES (9, 'Saved description')")
+        connection.execute("PRAGMA user_version = 3")
+        existing = connection.execute("SELECT * FROM applications ORDER BY id").fetchall()
+        descriptions = connection.execute("SELECT * FROM job_descriptions ORDER BY id").fetchall()
+
+    with api_client(mvp_database) as api:
+        assert api.get("/health").status_code == 200
+        assert api.get("/api/v1/automation/activity").json()["recent"] == []
+        assert api.get("/api/v1/job-descriptions").json() == [{"id": 9, "text": "Saved description"}]
+
+    with closing(sqlite3.connect(mvp_database)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
+        assert connection.execute("SELECT * FROM applications ORDER BY id").fetchall() == existing
+        assert connection.execute("SELECT * FROM job_descriptions ORDER BY id").fetchall() == descriptions
         assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
