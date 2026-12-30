@@ -1,0 +1,14 @@
+[
+  {"id":"morphological-tool-name","job":"Docker","skill":"Docker","cv":"Containerized the payroll service and shipped it with Dockerized workers.","expected":"demonstrated"},
+  {"id":"role-as-noun","job":"PostgreSQL","skill":"PostgreSQL","cv":"Database administrator for four PostgreSQL clusters and their backups.","expected":"demonstrated"},
+  {"id":"alias-in-operational-work","job":"PostgreSQL","skill":"PostgreSQL","cv":"Maintained Postgres clusters and configured streaming replication.","expected":"demonstrated"},
+  {"id":"own-work-amid-team-work","job":"Kubernetes","skill":"Kubernetes","cv":"Our team deployed to Kubernetes; I configured Kubernetes network policies.","expected":"demonstrated"},
+  {"id":"range-above-threshold","job":"3 years of Python","skill":"Python","cv":"Used Python for 3–5 years to automate reconciliations.","expected":"demonstrated"},
+  {"id":"short-skill-task","job":"writing data pipelines with Python","skill":"Python","cv":"Wrote Python scripts to rename incoming files.","expected":"partial"},
+  {"id":"specific-credential-absent","job":"AWS certification","skill":"AWS","cv":"Configured AWS networking for customer accounts.","expected":"partial"},
+  {"id":"separate-duration-and-skill","job":"3 years of Python","skill":"Python","cv":"Worked at Finco for five years. Built Python services during my time there.","expected":"partial"},
+  {"id":"same-word-different-meaning","job":"Go","skill":"Go","cv":"Built an internal portal to go paperless.","expected":"missing"},
+  {"id":"unsupported-potential-use","job":"SQL","skill":"SQL","cv":"I would have used SQL if the data had been accessible.","cite":"used SQL","expected":"missing"},
+  {"id":"negation-with-pronoun","job":"Docker","skill":"Docker","cv":"I trained on Docker, but I have not used it.","expected":"uncertain"},
+  {"id":"vendor-evaluation","job":"Kubernetes","skill":"Kubernetes","cv":"Evaluated a Kubernetes vendor proposal with procurement.","expected":"uncertain"}
+]

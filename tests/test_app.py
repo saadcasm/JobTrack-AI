@@ -31,7 +31,7 @@ def test_application_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
     assert not app.exception
     assert app.metric[0].value == "0"
-    assert [tab.label for tab in app.tabs] == ["Dashboard", "Applications"]
+    assert [tab.label for tab in app.tabs] == ["Dashboard", "Applications", "CV match"]
 
     button(app, "Add application").click().run()
     assert "company and a job title" in app.error[0].value
@@ -110,12 +110,13 @@ def test_import_updates_charts_and_invalid_upload_keeps_data(tmp_path: Path, mon
         f"Acme,Engineer,{today},Offer\n"
         "Northwind,Analyst,,Saved\n"
     ).encode()
-    app.file_uploader[0].upload("applications.csv", upload, "text/csv").run()
+    uploader = app.file_uploader(key="csv_upload_0")
+    uploader.upload("applications.csv", upload, "text/csv").run()
     button(app, "Import applications").click().run()
     assert not app.exception
     assert app.success[0].value == "Imported 2 applications. Skipped 1 duplicate."
     assert app.metric[4].value == "1"
-    assert app.file_uploader[0].value is None
+    assert app.file_uploader(key="csv_upload_1").value is None
 
     charts = app.get("vega_lite_chart")
     status_rows, weekly_rows = [ipc.open_stream(chart.proto.data.data).read_all().to_pylist() for chart in charts]
@@ -127,7 +128,7 @@ def test_import_updates_charts_and_invalid_upload_keeps_data(tmp_path: Path, mon
     assert [row["Applications"] for row in weekly_rows] == [0] * 7 + [1]
 
     invalid = b"company,title,deadline\nBeta,Engineer,\nOther,Engineer,not-a-date\n"
-    app.file_uploader[0].upload("invalid.csv", invalid, "text/csv").run()
+    app.file_uploader(key="csv_upload_1").upload("invalid.csv", invalid, "text/csv").run()
     button(app, "Import applications").click().run()
     assert "Line 3" in app.error[0].value
     assert len(ApplicationRepository(database).list()) == 2

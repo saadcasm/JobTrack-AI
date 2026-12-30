@@ -1,6 +1,6 @@
 # JobTrack AI
 
-JobTrack AI 0.2 is a local job application tracker built with Streamlit and SQLite. Use the dashboard to see your pipeline and weekly activity, and the applications workspace to manage roles, deadlines, notes, and follow-ups.
+JobTrack AI 0.3 is a local job application tracker built with Streamlit and SQLite. Use the dashboard to see your pipeline and weekly activity, the applications workspace to manage roles, and **CV match** to compare a PDF CV with a saved job description.
 
 ## Set up and run
 
@@ -17,9 +17,9 @@ On Windows PowerShell, create the environment with `py -3 -m venv .venv` and act
 
 Open [JobTrack AI](http://127.0.0.1:8501) in your browser. The app creates `data/jobtrack.sqlite3` on first launch. To use a different file, set `JOBTRACK_DB_PATH` before starting Streamlit.
 
-## Upgrade an MVP database
+## Upgrade an existing database
 
-Keep the existing SQLite file and launch version 0.2 with the same database path. The app upgrades the schema automatically and keeps existing IDs and records. Deadlines, notes, and follow-up dates start blank on existing records. To make a backup before upgrading, stop the app and copy the SQLite file.
+Keep the existing SQLite file, reinstall dependencies with `python -m pip install -r requirements.txt`, and launch version 0.3 with the same database path. The app upgrades the schema automatically and keeps existing IDs and records. Deadlines, notes, and follow-up dates start blank when upgrading from the original MVP. Version 0.3 adds a separate table for job descriptions. To make a backup before upgrading, stop the app and copy the SQLite file.
 
 ## Track applications
 
@@ -45,6 +45,46 @@ Example Co,Software Engineer,Remote,Applied,2026-01-05,2026-01-30,2026-01-12,Ask
 
 The import checks the whole file before saving. Fix any reported row and retry. Duplicate rows are skipped, and existing records stay unchanged. The import summary reports how many rows were added and skipped.
 
+## Match a CV to a job description
+
+1. In **CV match**, paste the job description and click **Save job description**. Use **Saved job descriptions** to reopen and edit it later. The matcher uses the saved text.
+2. Upload a PDF CV with selectable text and review **Preview extracted CV text**. PDFs can be up to 10 MB, 25 pages, and 50,000 extracted characters. If your CV is a scan, run OCR before uploading. Job descriptions can contain up to 20,000 characters.
+3. Click **Analyze match**. The report lists each identified requirement, its job description quote, and any relevant CV context with its page number. It also explains why the evidence earned its rating.
+
+| Rating | Meaning | Credit |
+| --- | --- | --- |
+| Demonstrated | The CV describes relevant use or explicit experience and supports the requirement’s qualifiers. | Full |
+| Partial | The CV shows related practice, training, or experience with incomplete scope, context, or duration. | Half |
+| Missing | The CV has no relevant evidence, or its mentions are limited to interest, explicit denial, or someone else’s work. | Zero |
+| Uncertain | Wording, ownership, or conflicting statements leave the evidence unclear. | Zero |
+
+Required qualifications are worth two points and preferred qualifications are worth one. The score is earned points divided by the available points for the extracted requirements. Both provider modes use the same local checks for relevance, experience, and negation. The optional external model proposes requirements and quotes. The local matcher checks those quotes against the source documents and evaluates the surrounding CV text before awarding credit.
+
+Use the score to review how clearly your CV documents the stated requirements. PDF extraction, provider choices, and wording can change it. The rules are tuned for English and may miss uncommon synonyms, implicit experience, or complex language. Review uncertain items and quotes in context. Ratings concern what the CV documents, and hiring outcomes depend on factors outside the score. Recommendations point to existing evidence or suggest adding real examples if you have them.
+
+### Enable an external AI provider
+
+Set these variables in the process environment before launching Streamlit. The provider must support HTTPS and the OpenAI-compatible Chat Completions API with JSON mode. [Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+
+| Environment variable | Value |
+| --- | --- |
+| `JOBTRACK_LLM_PROVIDER` | `mock` by default, or `openai-compatible` for external AI. |
+| `JOBTRACK_LLM_MODEL` | A JSON-mode model available from the configured provider. Required for external AI. |
+| `JOBTRACK_LLM_API_KEY` | The key for that provider. Supply it with your shell or a secret manager. |
+| `JOBTRACK_LLM_BASE_URL` | Optional HTTPS API base URL, such as `https://api.openai.com/v1`, which is the default. |
+
+Example for macOS or Linux. Enter the key at the hidden prompt to keep it out of your command history.
+
+```bash
+export JOBTRACK_LLM_PROVIDER=openai-compatible
+export JOBTRACK_LLM_MODEL=your-json-mode-model
+read -rs JOBTRACK_LLM_API_KEY
+export JOBTRACK_LLM_API_KEY
+python -m streamlit run app.py
+```
+
+Job descriptions are saved in local SQLite. Uploaded PDF bytes, extracted CV text, and results are held in the local Streamlit session. External analysis requires a fresh consent checkbox for every run. When you consent, JobTrack sends the extracted CV text and saved job description to the displayed provider. The PDF file and its filename stay local. The provider handles submitted text according to its own data-retention terms. API keys stay in the process environment and authenticate requests through the Authorization header.
+
 ## Project structure
 
 | Component | Purpose |
@@ -56,9 +96,22 @@ The import checks the whole file before saving. Fix any reported row and retry. 
 | `jobtrack/migrations.py` | Upgrades the SQLite schema in version order inside a transaction. |
 | `jobtrack/duplicates.py` | Defines how listing URLs and role details are compared for duplicates. |
 | `jobtrack/csv_io.py` | Reads, validates, and writes the application CSV format. |
+| `jobtrack/matching/` | Extracts PDF text, validates structured provider output, checks source context, scores evidence, and displays consent and results. |
+| `evaluation/` | Labeled synthetic CV examples and a local accuracy and confusion-matrix runner. |
 | `.streamlit/config.toml` | Sets the visual theme, binds the server to localhost, and disables Streamlit usage statistics. |
-| `tests/` | Uses temporary databases to verify the Streamlit workflow, persistence, migrations, duplicate checks, charts, and CSV round trips. |
+| `tests/` | Uses temporary databases, synthetic PDFs, and mocked provider responses to verify tracking, migrations, CSV safety, matching, and consent. |
 
 ## Run tests
 
 With the virtual environment activated, run `python -m pytest` from the project folder.
+
+## Matching evaluation
+
+Run `python -m evaluation.evaluate_matching` to reproduce the results. The local mock extracts requirements from synthetic descriptions. Citation replay exercises the same evidence checks with fixed, sometimes misleading provider quotes. Both paths run locally, and the evaluation measures behavior on the provided examples.
+
+| Synthetic set | Local mock exact rating | Citation replay exact rating | Unsupported full-credit ratings per path |
+| --- | --- | --- | --- |
+| Core regression cases | 38/38 | 38/38 | 0/29 |
+| Challenge cases | 10/12 | 10/12 | 0/7 |
+
+Before the fix, full-credit versus other accuracy on the 38 core cases was 17/38 for the mock and 9/38 for citation replay. They awarded unsupported full credit on 15/29 and 29/29 cases, respectively. The two remaining challenge misses are conservative false negatives for **Dockerized** and a PostgreSQL administrator description expressed as a role noun. Treat these results as measurements on the synthetic examples. Accuracy on real CVs and live provider extraction remains unmeasured.

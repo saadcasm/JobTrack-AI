@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from jobtrack.migrations import SCHEMA_VERSION, UnsupportedSchema
-from jobtrack.models import Application, ApplicationDetails, Status
-from jobtrack.repository import ApplicationRepository
+from jobtrack.migrations import MIGRATIONS, SCHEMA_VERSION, UnsupportedSchema
+from jobtrack.models import MAX_JOB_DESCRIPTION_CHARS, Application, ApplicationDetails, JobDescription, Status, ValidationError
+from jobtrack.repository import ApplicationRepository, JobDescriptionNotFound
 
 
 @pytest.fixture
@@ -74,3 +74,30 @@ def test_newer_schema_is_rejected_without_changes(mvp_database: Path) -> None:
     with closing(sqlite3.connect(mvp_database)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 999
         assert connection.execute("SELECT COUNT(*) FROM applications").fetchone()[0] == 2
+
+
+def test_v03_migration_preserves_v02_data_and_saves_descriptions(mvp_database: Path) -> None:
+    with closing(sqlite3.connect(mvp_database)) as connection, connection:
+        for statement in MIGRATIONS[1]:
+            connection.execute(statement)
+        connection.execute("UPDATE applications SET notes = 'Original notes', deadline = '2025-06-02' WHERE id = 17")
+        connection.execute("PRAGMA user_version = 2")
+
+    repository = ApplicationRepository(mvp_database)
+    repository.initialize()
+    assert [app.id for app in repository.list()] == [17, 29]
+    assert repository.list()[0].details.notes == "Original notes"
+    assert repository.list()[0].details.deadline == date(2025, 6, 2)
+    description_id = repository.save_job_description("\nRequired: Python\nPreferred: SQL ")
+    reopened = ApplicationRepository(mvp_database)
+    reopened.initialize()
+    expected = [JobDescription(description_id, "Required: Python\nPreferred: SQL")]
+    assert reopened.list_job_descriptions() == expected
+    assert reopened.save_job_description("Required: Python", description_id) == description_id
+    with pytest.raises(ValidationError, match="Paste a job description"):
+        reopened.save_job_description("  ", description_id)
+    with pytest.raises(ValidationError, match="20,000"):
+        reopened.save_job_description("x" * (MAX_JOB_DESCRIPTION_CHARS + 1))
+    with pytest.raises(JobDescriptionNotFound):
+        reopened.save_job_description("Required: Python", description_id + 1)
+    assert reopened.list_job_descriptions() == [JobDescription(description_id, "Required: Python")]

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from jobtrack.duplicates import ApplicationIdentity, DuplicateIndex
 from jobtrack.migrations import migrate
-from jobtrack.models import Application, ApplicationDetails, Status
+from jobtrack.models import Application, ApplicationDetails, JobDescription, Status, validate_job_description
 
 
 class ApplicationNotFound(LookupError):
@@ -18,6 +18,10 @@ class ApplicationNotFound(LookupError):
 
 class DuplicateApplication(ValueError):
     """Another application already tracks the same listing or role."""
+
+
+class JobDescriptionNotFound(LookupError):
+    """A saved job description no longer exists."""
 
 
 @dataclass(frozen=True)
@@ -45,6 +49,23 @@ class ApplicationRepository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             migrate(connection)
+
+    def save_job_description(self, text: str, description_id: int | None = None) -> int:
+        text = validate_job_description(text)
+        with self._connect() as connection:
+            if description_id is None:
+                cursor = connection.execute("INSERT INTO job_descriptions (text) VALUES (?)", (text,))
+                assert cursor.lastrowid is not None
+                return cursor.lastrowid
+            cursor = connection.execute("UPDATE job_descriptions SET text = ? WHERE id = ?", (text, description_id))
+            if cursor.rowcount == 0:
+                raise JobDescriptionNotFound(description_id)
+            return description_id
+
+    def list_job_descriptions(self) -> list[JobDescription]:
+        with self._connect() as connection:
+            rows = connection.execute("SELECT id, text FROM job_descriptions ORDER BY id DESC")
+            return [JobDescription(row["id"], row["text"]) for row in rows]
 
     def add(self, details: ApplicationDetails) -> int:
         details = details.validated()

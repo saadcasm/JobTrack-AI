@@ -6,6 +6,9 @@ from enum import StrEnum
 from urllib.parse import urlsplit
 
 
+MAX_JOB_DESCRIPTION_CHARS = 20_000
+
+
 class Status(StrEnum):
     SAVED = "Saved"
     APPLIED = "Applied"
@@ -60,6 +63,21 @@ class ApplicationDetails:
 class Application:
     id: int
     details: ApplicationDetails
+
+
+@dataclass(frozen=True)
+class JobDescription:
+    id: int
+    text: str
+
+
+def validate_job_description(text: str) -> str:
+    text = text.strip()
+    if not text:
+        raise ValidationError("Paste a job description before saving.")
+    if len(text) > MAX_JOB_DESCRIPTION_CHARS:
+        raise ValidationError(f"Use a job description of {MAX_JOB_DESCRIPTION_CHARS:,} characters or fewer.")
+    return text
 
 
 def _validate_url(url: str) -> None:

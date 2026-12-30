@@ -28,6 +28,14 @@ MIGRATIONS = (
         "ALTER TABLE applications ADD COLUMN follow_up_date TEXT",
         "CREATE INDEX applications_by_date ON applications (application_date)",
     ),
+    (
+        """
+        CREATE TABLE job_descriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT NOT NULL
+        )
+        """,
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 

@@ -11,6 +11,7 @@ import streamlit as st
 
 from jobtrack.csv_io import CSVImportError, export_csv, parse_csv
 from jobtrack.dashboard import show_dashboard
+from jobtrack.matching.view import show_matcher
 from jobtrack.migrations import UnsupportedSchema
 from jobtrack.models import Application, ApplicationDetails, Status, ValidationError
 from jobtrack.repository import ApplicationNotFound, ApplicationRepository, DuplicateApplication
@@ -233,11 +234,13 @@ def main() -> None:
         st.error("Could not open the database. Check that the database folder is writable and try again.")
         return
 
-    dashboard, applications = st.tabs(["Dashboard", "Applications"], key="workspace_tab")
+    dashboard, applications, matcher = st.tabs(["Dashboard", "Applications", "CV match"], key="workspace_tab")
     with dashboard:
         show_dashboard(counts, weekly)
     with applications:
         show_applications(repository)
+    with matcher:
+        show_matcher(repository)
 
 
 if __name__ == "__main__":
